@@ -443,6 +443,7 @@ public sealed class Widget : Form
         if (message.Msg == ExitSizeMove) { drag.End(); SaveSettings(); }
     }
 
+    public void ShowFromOtherInstance() { Show(); Activate(); }
     private void ToggleVisibility() { if (Visible) Hide(); else { Show(); Activate(); } }
     private void ResetMeasurements() { monitor.Reset(); displayedRates.Reset(); history.Clear(); current = default; Tick(); }
 

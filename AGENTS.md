@@ -6,5 +6,5 @@
 - Actualiser les fonctionnalités, les réglages par défaut, les instructions et les captures lorsque le comportement correspondant change.
 - Utiliser uniquement des versions, résultats et caractéristiques vérifiés ; ne pas inventer un statut CI, une licence ou un lien de dépôt.
 - Conserver les explications utiles et regrouper les détails longs dans des sections repliables si cela facilite la lecture sur GitHub.
-- Lors de la livraison, synchroniser le README et les visuels dans dist/MiniDebit, puis actualiser l’archive de la version livrée.
+- Lors de la livraison, régénérer `dist` avec `build.ps1` : il ne contient que l’exécutable unique `MiniDebit.exe`, sans README ni visuels.
 - Une modification documentaire seule ne nécessite pas une nouvelle version ni une relance du widget.

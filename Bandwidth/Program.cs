@@ -45,13 +45,23 @@ internal static class Program
             Application.Run(dialog);
             return 0;
         }
-        using var mutex = new Mutex(true, @"Local\MiniDebit.Widget", out var first);
-        if (!first && capture is null && captureHover is null && report is null)
-        {
-            MessageBox.Show("MiniDébit est déjà ouvert. Retrouvez son icône près de l’horloge.", "MiniDébit");
-            return 0;
-        }
         bool diagnostic = capture is not null || captureHover is not null || report is not null;
+        // Single instance: a second launch asks the running widget to show itself, then exits.
+        // Diagnostics run beside it and never take part.
+        using var mutex = diagnostic ? null : new Mutex(false, @"Local\MiniDebit.Widget");
+        using var activation = diagnostic ? null : new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\MiniDebit.Widget.Activate");
+        if (mutex is not null)
+        {
+            bool first;
+            try { first = mutex.WaitOne(0); }
+            catch (AbandonedMutexException) { first = true; }
+            if (!first)
+            {
+                AllowSetForegroundWindow(-1);
+                activation!.Set();
+                return 0;
+            }
+        }
         var settings = diagnostic ? diagnosticSettings is null ? Settings.CreateDefaults() : Settings.Load(diagnosticSettings) : Settings.Load();
         if (diagnostic)
         {
@@ -100,9 +110,20 @@ internal static class Program
             Application.Run(window);
             return Environment.ExitCode;
         }
+        RegisteredWaitHandle? listener = null;
+        window.Shown += (_, _) => listener = ThreadPool.RegisterWaitForSingleObject(activation!, (_, _) =>
+        {
+            try { window.BeginInvoke(window.ShowFromOtherInstance); }
+            catch (Exception ex) when (ex is InvalidOperationException or ObjectDisposedException) { }
+        }, null, Timeout.Infinite, false);
         Application.Run(window);
+        listener?.Unregister(null);
+        mutex!.ReleaseMutex();
         return 0;
     }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool AllowSetForegroundWindow(int processId);
 
     private static string? Argument(string[] args, string name)
     {

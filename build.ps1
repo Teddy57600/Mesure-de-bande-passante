@@ -12,9 +12,14 @@ try {
     $env:DOTNET_SKIP_FIRST_TIME_EXPERIENCE = '1'
     $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE = 'false'
-    dotnet restore Bandwidth\Bandwidth.csproj --configfile "$PSScriptRoot\NuGet.Config"
+    # Single self-contained executable, published directly in dist.
+    $dist = Join-Path $PSScriptRoot 'dist'
+    $publishOptions = @('-r', 'win-x64', '-p:SelfContained=true', '-p:PublishSingleFile=true',
+        '-p:EnableCompressionInSingleFile=true', '-p:IncludeNativeLibrariesForSelfExtract=true', '-p:DebugType=embedded')
+    dotnet restore Bandwidth\Bandwidth.csproj --configfile "$PSScriptRoot\NuGet.Config" @publishOptions
     if ($LASTEXITCODE) { throw 'Échec de la restauration.' }
-    dotnet publish Bandwidth\Bandwidth.csproj -c Release --no-restore --self-contained false -o "$PSScriptRoot\dist\MiniDebit"
+    if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+    dotnet publish Bandwidth\Bandwidth.csproj -c Release --no-restore @publishOptions -o $dist
     if ($LASTEXITCODE) { throw 'Échec de la compilation.' }
     if ($Test) {
         dotnet restore Tests\Tests.csproj --configfile "$PSScriptRoot\NuGet.Config"
@@ -22,7 +27,7 @@ try {
         dotnet run --project Tests\Tests.csproj -c Release --no-restore -- "$PSScriptRoot\artifacts\test-settings"
         if ($LASTEXITCODE) { throw 'Échec des tests.' }
     }
-    Write-Host "Prêt : $PSScriptRoot\dist\MiniDebit\MiniDebit.exe"
+    Write-Host "Prêt : $dist\MiniDebit.exe"
 }
 finally {
     Pop-Location

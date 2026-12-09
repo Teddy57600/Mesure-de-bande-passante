@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-1.2.3-0078FF?style=flat-square" alt="Version 1.2.3" />
+<img src="https://img.shields.io/badge/version-1.2.4-0078FF?style=flat-square" alt="Version 1.2.4" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/.NET-10-512BD4?style=flat-square" alt=".NET 10" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -56,17 +56,17 @@ Au survol :
 
 ## 🚀 Démarrage rapide
 
-1. Ouvrir **Lancer.cmd** depuis le projet, ou **MiniDebit.exe** depuis le dossier de distribution.
+1. Ouvrir **Lancer.cmd** depuis le projet, ou **MiniDebit.exe** depuis le dossier `dist`.
 2. Le widget apparaît directement ; choisir la carte réseau dans les paramètres si nécessaire.
 3. Faire un clic droit ou un double-clic sur le widget pour le personnaliser.
 
-Double-cliquer sur **Lancer.cmd**, ou sur **dist\MiniDebit\MiniDebit.exe**. Garder les fichiers du dossier `dist\MiniDebit` ensemble.
+Double-cliquer sur **Lancer.cmd**, ou sur **dist\MiniDebit.exe**. Cet exécutable unique suffit : il peut être copié seul sur un autre PC.
+
+MiniDébit ne s’ouvre qu’en un seul exemplaire. Le relancer alors qu’il fonctionne déjà réaffiche le widget existant, même s’il était masqué dans la zone de notification.
 
 Le widget s’affiche directement au démarrage lorsque **Général → Au lancement → Afficher le widget** est coché, comme dans la configuration par défaut. Décocher cette option permet un lancement masqué si souhaité. L’exécutable et la zone de notification utilisent la même icône MiniDébit, intégrée en neuf tailles de 16 à 256 px ; aucun fichier image externe n’est nécessaire pour lancer le programme. Le dessin est régénérable avec `tools\create-icon.ps1`.
 
-L’application utilise **C# / WinForms et .NET 10 Desktop**. Ce runtime est déjà installé sur l’ordinateur utilisé pour la compilation. Sur un autre PC Windows 10/11, installer le [runtime .NET 10 Desktop](https://dotnet.microsoft.com/fr-fr/download/dotnet/10.0) correspondant à l’architecture. Le SDK est nécessaire uniquement pour compiler. Aucun droit administrateur n’est demandé par MiniDébit.
-
-La distribution inclut le programme, ses fichiers .NET et ce guide ; elle n’embarque pas le runtime afin de garder le téléchargement et le dossier très petits.
+L’application utilise **C# / WinForms et .NET 10 Desktop**. L’exécutable est autonome : il embarque le runtime .NET, qui n’a donc pas besoin d’être installé sur un PC Windows 10/11 64 bits (x64). Le SDK est nécessaire uniquement pour compiler. Aucun droit administrateur n’est demandé par MiniDébit. Le numéro de version figure dans le titre de la fenêtre des paramètres et dans les propriétés de l’exécutable.
 
 <a id="utilisation"></a>
 
@@ -208,7 +208,7 @@ Si la politique PowerShell bloque les scripts, exécuter uniquement ce script av
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 ```
 
-La compilation utilise le SDK 10.0.401 (ou un correctif compatible) et les composants locaux. Aucune bibliothèque NuGet externe n’est utilisée. `MiniDebit.slnx` contient le programme et les tests. `build.ps1` conserve son état de compilation dans `artifacts\build-home` et publie dans `dist\MiniDebit`.
+La compilation utilise le SDK 10.0.401 (ou un correctif compatible). Aucune bibliothèque NuGet externe n’est utilisée par le programme ; seuls les paquets du runtime .NET embarqué dans l’exécutable sont téléchargés depuis nuget.org s’ils ne sont pas déjà en cache. `MiniDebit.slnx` contient le programme et les tests. `build.ps1` conserve son état de compilation dans `artifacts\build-home`, vide le dossier `dist` puis y publie un exécutable unique, autonome et compressé : `dist\MiniDebit.exe`.
 
 Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, écriture à la fermeture et erreur de stockage.
 
@@ -216,7 +216,7 @@ Pour obtenir une capture et un rapport de fonctionnement sans changer les param�
 
 ```powershell
 New-Item -ItemType Directory -Path artifacts -Force | Out-Null
-.\dist\MiniDebit\MiniDebit.exe --capture "$PWD\artifacts\widget.png" --smoke-report "$PWD\artifacts\smoke.json"
+.\dist\MiniDebit.exe --capture "$PWD\artifacts\widget.png" --smoke-report "$PWD\artifacts\smoke.json"
 ```
 
 Le diagnostic ferme l’application après 32 secondes. Il mesure la mémoire et le temps CPU pendant environ 30 secondes après une phase de démarrage de 2 secondes. Le pourcentage CPU est exprimé par rapport à **un cœur**, pas à l’ensemble du processeur. Ces mesures varient selon l’ordinateur, le DPI, l’intervalle, la taille du graphique et le trafic.

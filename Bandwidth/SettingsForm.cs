@@ -24,7 +24,7 @@ public sealed class SettingsForm : Form
 
     public SettingsForm(Settings settings, Icon icon, Func<string>? storageStatus = null)
     {
-        Text = "MiniDébit — Paramètres";
+        Text = $"MiniDébit {typeof(SettingsForm).Assembly.GetName().Version?.ToString(3)} — Paramètres";
         Icon = icon;
         Font = new Font("Segoe UI", 9.5f);
         AutoScaleMode = AutoScaleMode.Dpi;
