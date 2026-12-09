@@ -291,9 +291,47 @@ using (var database = new TrafficDatabase(databasePath))
     try { database.Insert([recorded, recorded with { AdapterName = null! }], "bad-session"); }
     catch (InvalidOperationException) { rolledBack = true; }
     Check(rolledBack && database.Scalar("SELECT COUNT(*) FROM measurements") == 2, "Un lot invalide est entièrement annulé");
+    Check(database.Scalar("SELECT COUNT(*) FROM sources") == 1 && database.Scalar("SELECT down_bytes_per_second FROM measurements ORDER BY id LIMIT 1") == 1200 &&
+        database.ScalarText("SELECT typeof(received_bytes) FROM samples LIMIT 1") == "integer",
+        "Les textes de session et de carte sont stockés une seule fois, les débits restent calculés à l’identique");
+    database.Insert([recorded with { AdapterName = "Autre carte", Sample = new Sample(databaseNow.AddDays(-9), 10, 20, 1, 10, 20) }], "session-test");
     database.Prune(databaseNow.AddDays(-7).ToUnixTimeMilliseconds());
     Check(database.Scalar("SELECT COUNT(*) FROM measurements") == 1, "La purge conserve les données récentes");
+    Check(database.Scalar("SELECT COUNT(*) FROM sources") == 1, "La purge oublie les cartes et sessions qui n’ont plus de mesure");
+    database.Insert([recorded with { AdapterName = "Autre carte" }], "session-test");
+    Check(database.Scalar("SELECT COUNT(*) FROM measurements WHERE adapter_name = 'Autre carte'") == 1,
+        "Une carte oubliée par la purge est de nouveau enregistrée");
 }
+// A version 1 database, as written by MiniDébit 1.2.4 and earlier.
+var legacyPath = Path.Combine(directory, $"legacy-{Guid.NewGuid():N}.sqlite");
+using (var legacy = new TrafficDatabase(legacyPath))
+{
+    foreach (var sql in new[] { "DROP VIEW measurements", "DROP TABLE samples", "DROP TABLE sources",
+        "CREATE TABLE measurements (id INTEGER PRIMARY KEY, timestamp_utc_ms INTEGER NOT NULL, session_id TEXT NOT NULL, adapter_id TEXT NOT NULL, adapter_name TEXT NOT NULL, interval_ms INTEGER NOT NULL, elapsed_seconds REAL NOT NULL, received_bytes REAL NOT NULL, sent_bytes REAL NOT NULL, down_bytes_per_second REAL NOT NULL, up_bytes_per_second REAL NOT NULL)",
+        "CREATE INDEX measurements_time ON measurements(timestamp_utc_ms)",
+        "INSERT INTO measurements VALUES (1, 1000, 's1', '{A}', 'Éthernet', 1000, 1.5, 3000.0, 600.0, 2000.0, 400.0)",
+        "INSERT INTO measurements VALUES (2, 2500, 's1', '{A}', 'Éthernet', 1000, 1.5, 0.0, 150.0, 0.0, 100.0)",
+        "INSERT INTO measurements VALUES (7, 4000, 's2', '{B}', 'Wi-Fi', 250, 0.25, 500.0, 0.0, 2000.0, 0.0)",
+        "PRAGMA user_version=1" }) legacy.Scalar(sql);
+}
+using (var converted = new TrafficDatabase(legacyPath))
+{
+    Check(converted.Scalar("SELECT COUNT(*) FROM samples") == 3 && converted.Scalar("SELECT COUNT(*) FROM sources") == 2 &&
+        converted.Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='measurements'") == 0 &&
+        converted.Scalar("PRAGMA user_version") == 2, "Une base de l’ancien format est convertie à l’ouverture");
+    Check(converted.Scalar("SELECT SUM(received_bytes) FROM measurements") == 3500 && converted.Scalar("SELECT MAX(id) FROM measurements") == 7 &&
+        converted.Scalar("SELECT down_bytes_per_second FROM measurements WHERE id = 1") == 2000 &&
+        converted.Scalar("SELECT up_bytes_per_second FROM measurements WHERE id = 2") == 100 &&
+        converted.Scalar("SELECT interval_ms FROM measurements WHERE id = 7") == 250 &&
+        converted.ScalarText("SELECT session_id || adapter_id || adapter_name FROM measurements WHERE id = 7") == "s2{B}Wi-Fi",
+        "La conversion conserve chaque mesure, ses volumes, ses débits et sa carte");
+    Check(converted.ScalarText("PRAGMA integrity_check") == "ok", "La base convertie est intègre");
+    converted.Insert([new HistoryRow(new Sample(databaseNow, 1200, 600, 2, 2400, 1200), "{A}", "Éthernet", 1000)], "s3");
+    Check(converted.Scalar("SELECT COUNT(*) FROM measurements") == 4 && converted.Scalar("SELECT MAX(id) FROM measurements") == 8,
+        "Les nouvelles mesures s’ajoutent à la suite d’une base convertie");
+}
+using (var reopened = new TrafficDatabase(legacyPath))
+    Check(reopened.Scalar("SELECT COUNT(*) FROM measurements") == 4, "Rouvrir une base déjà convertie ne modifie rien");
 var asynchronousPath = Path.Combine(directory, $"async-{Guid.NewGuid():N}.sqlite");
 using (var writer = new HistoryRecorder(asynchronousPath, 50))
 {

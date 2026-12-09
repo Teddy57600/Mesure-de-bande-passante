@@ -112,8 +112,37 @@ public sealed class HistoryRecorder : IDisposable
 
 public sealed class TrafficDatabase : IDisposable
 {
+    // Version 2: session and adapter texts are stored once in "sources" instead of on every row,
+    // byte counts are integers and rates are computed. The "measurements" view keeps the
+    // version 1 column names for existing queries.
+    private const string Tables = """
+        CREATE TABLE IF NOT EXISTS sources (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, adapter_id TEXT NOT NULL,
+            adapter_name TEXT NOT NULL, interval_ms INTEGER NOT NULL, UNIQUE(session_id, adapter_id, adapter_name, interval_ms));
+        CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY, timestamp_utc_ms INTEGER NOT NULL, source_id INTEGER NOT NULL,
+            elapsed_seconds REAL NOT NULL, received_bytes INTEGER NOT NULL, sent_bytes INTEGER NOT NULL);
+        """;
+    private const string MigrateVersion1 = """
+        INSERT INTO sources(session_id, adapter_id, adapter_name, interval_ms)
+            SELECT DISTINCT session_id, adapter_id, adapter_name, interval_ms FROM measurements;
+        INSERT INTO samples(id, timestamp_utc_ms, source_id, elapsed_seconds, received_bytes, sent_bytes)
+            SELECT m.id, m.timestamp_utc_ms, s.id, m.elapsed_seconds, CAST(round(m.received_bytes) AS INTEGER), CAST(round(m.sent_bytes) AS INTEGER)
+            FROM measurements m JOIN sources s ON s.session_id = m.session_id AND s.adapter_id = m.adapter_id
+                AND s.adapter_name = m.adapter_name AND s.interval_ms = m.interval_ms ORDER BY m.id;
+        DROP TABLE measurements;
+        """;
+    private const string IndexAndView = """
+        CREATE INDEX IF NOT EXISTS samples_time ON samples(timestamp_utc_ms);
+        CREATE VIEW IF NOT EXISTS measurements AS SELECT m.id, m.timestamp_utc_ms, s.session_id, s.adapter_id, s.adapter_name, s.interval_ms,
+            m.elapsed_seconds, CAST(m.received_bytes AS REAL) AS received_bytes, CAST(m.sent_bytes AS REAL) AS sent_bytes,
+            m.received_bytes / m.elapsed_seconds AS down_bytes_per_second, m.sent_bytes / m.elapsed_seconds AS up_bytes_per_second
+            FROM samples m JOIN sources s ON s.id = m.source_id;
+        PRAGMA user_version=2;
+        """;
+    private readonly Dictionary<(string Session, string AdapterId, string AdapterName, int IntervalMs), long> sources = new();
     private nint handle;
     private nint insert;
+    private nint addSource;
+    private nint findSource;
     public TrafficDatabase(string path)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
@@ -123,40 +152,60 @@ public sealed class TrafficDatabase : IDisposable
             Check(result);
             Native.BusyTimeout(handle, 500);
             Execute("PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA journal_size_limit=0; PRAGMA temp_store=FILE;");
-            Execute("CREATE TABLE IF NOT EXISTS measurements (id INTEGER PRIMARY KEY, timestamp_utc_ms INTEGER NOT NULL, session_id TEXT NOT NULL, adapter_id TEXT NOT NULL, adapter_name TEXT NOT NULL, interval_ms INTEGER NOT NULL, elapsed_seconds REAL NOT NULL, received_bytes REAL NOT NULL, sent_bytes REAL NOT NULL, down_bytes_per_second REAL NOT NULL, up_bytes_per_second REAL NOT NULL); CREATE INDEX IF NOT EXISTS measurements_time ON measurements(timestamp_utc_ms); PRAGMA user_version=1;");
-            Check(Native.Prepare(handle, "INSERT INTO measurements(timestamp_utc_ms,session_id,adapter_id,adapter_name,interval_ms,elapsed_seconds,received_bytes,sent_bytes,down_bytes_per_second,up_bytes_per_second) VALUES (?,?,?,?,?,?,?,?,?,?)", -1, out insert, 0));
+            // Incremental auto-vacuum lets the file shrink after a purge; it must be chosen before the first table exists.
+            if (Scalar("SELECT COUNT(*) FROM sqlite_master") == 0) Execute("PRAGMA auto_vacuum=INCREMENTAL;");
+            bool version1 = Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='measurements'") > 0;
+            Transaction(() => Execute(Tables + (version1 ? MigrateVersion1 : "") + IndexAndView));
+            // One-time rewrite after the migration: returns the space of the old table and enables auto-vacuum.
+            if (version1) Execute("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;");
+            Check(Native.Prepare(handle, "INSERT INTO samples(timestamp_utc_ms,source_id,elapsed_seconds,received_bytes,sent_bytes) VALUES (?,?,?,?,?)", -1, out insert, 0));
+            Check(Native.Prepare(handle, "INSERT OR IGNORE INTO sources(session_id,adapter_id,adapter_name,interval_ms) VALUES (?,?,?,?)", -1, out addSource, 0));
+            Check(Native.Prepare(handle, "SELECT id FROM sources WHERE session_id=? AND adapter_id=? AND adapter_name=? AND interval_ms=?", -1, out findSource, 0));
         }
         catch { Dispose(); throw; }
     }
 
-    public void Insert(IReadOnlyList<HistoryRow> rows, string session)
+    public void Insert(IReadOnlyList<HistoryRow> rows, string session) => Transaction(() =>
     {
-        Execute("BEGIN IMMEDIATE;");
-        try
+        foreach (var row in rows)
         {
-            foreach (var row in rows)
-            {
-                var sample = row.Sample;
-                Check(Native.BindInt64(insert, 1, sample.Time.ToUnixTimeMilliseconds()));
-                BindText(2, session); BindText(3, row.AdapterId); BindText(4, row.AdapterName);
-                Check(Native.BindInt64(insert, 5, row.IntervalMs));
-                Check(Native.BindDouble(insert, 6, sample.ElapsedSeconds));
-                Check(Native.BindDouble(insert, 7, sample.ReceivedBytes)); Check(Native.BindDouble(insert, 8, sample.SentBytes));
-                Check(Native.BindDouble(insert, 9, sample.Down)); Check(Native.BindDouble(insert, 10, sample.Up));
-                int result = Native.Step(insert);
-                Native.Reset(insert); Native.ClearBindings(insert);
-                if (result != 101) Check(result);
-            }
-            Execute("COMMIT;");
+            var sample = row.Sample;
+            Check(Native.BindInt64(insert, 1, sample.Time.ToUnixTimeMilliseconds()));
+            Check(Native.BindInt64(insert, 2, SourceId(session, row)));
+            Check(Native.BindDouble(insert, 3, sample.ElapsedSeconds));
+            Check(Native.BindInt64(insert, 4, (long)Math.Round(sample.ReceivedBytes)));
+            Check(Native.BindInt64(insert, 5, (long)Math.Round(sample.SentBytes)));
+            Done(insert);
         }
-        catch { try { Execute("ROLLBACK;"); } catch (InvalidOperationException) { } throw; }
+    });
+
+    private long SourceId(string session, HistoryRow row)
+    {
+        var key = (session, row.AdapterId, row.AdapterName, row.IntervalMs);
+        if (sources.TryGetValue(key, out long id)) return id;
+        Bind(addSource); Done(addSource);
+        Bind(findSource);
+        int result = Native.Step(findSource);
+        id = result == 100 ? Native.ColumnInt64(findSource, 0) : 0;
+        Native.Reset(findSource); Native.ClearBindings(findSource);
+        if (result != 100) { if (result != 101) Check(result); throw new InvalidOperationException("SQLite : source de mesure invalide."); }
+        return sources[key] = id;
+
+        void Bind(nint statement)
+        {
+            BindText(statement, 1, session); BindText(statement, 2, row.AdapterId); BindText(statement, 3, row.AdapterName);
+            Check(Native.BindInt64(statement, 4, row.IntervalMs));
+        }
     }
 
     public void Prune(long cutoff)
     {
-        Check(Native.Prepare(handle, "DELETE FROM measurements WHERE timestamp_utc_ms < ?", -1, out var statement, 0));
+        Check(Native.Prepare(handle, "DELETE FROM samples WHERE timestamp_utc_ms < ?", -1, out var statement, 0));
         try { Check(Native.BindInt64(statement, 1, cutoff)); int result = Native.Step(statement); if (result != 101) Check(result); }
         finally { Native.Finalize(statement); }
+        // Forget sources left without samples, then give the freed pages back to the file system.
+        sources.Clear();
+        Execute("DELETE FROM sources WHERE id NOT IN (SELECT source_id FROM samples); PRAGMA incremental_vacuum;");
     }
 
     public double Scalar(string sql)
@@ -173,15 +222,31 @@ public sealed class TrafficDatabase : IDisposable
         finally { Native.Finalize(statement); }
     }
 
+    private void Transaction(Action work)
+    {
+        Execute("BEGIN IMMEDIATE;");
+        try { work(); Execute("COMMIT;"); }
+        // Source ids read inside a cancelled transaction may no longer exist.
+        catch { sources.Clear(); try { Execute("ROLLBACK;"); } catch (InvalidOperationException) { } throw; }
+    }
+
+    private void Done(nint statement)
+    {
+        int result = Native.Step(statement);
+        Native.Reset(statement); Native.ClearBindings(statement);
+        if (result != 101) Check(result);
+    }
+
     private void Execute(string sql) => Check(Native.Exec(handle, sql, 0, 0, 0));
-    private void BindText(int index, string value) => Check(Native.BindText(insert, index, value, -1, new nint(-1)));
+    private void BindText(nint statement, int index, string value) => Check(Native.BindText(statement, index, value, -1, new nint(-1)));
     private void Check(int result)
     {
         if (result != 0) throw new InvalidOperationException($"SQLite ({result}) : {Marshal.PtrToStringUTF8(Native.Error(handle))}");
     }
     public void Dispose()
     {
-        if (insert != 0) { Native.Finalize(insert); insert = 0; }
+        foreach (var statement in new[] { insert, addSource, findSource }) if (statement != 0) Native.Finalize(statement);
+        insert = addSource = findSource = 0;
         if (handle != 0) { Native.Close(handle); handle = 0; }
     }
 
@@ -202,6 +267,7 @@ public sealed class TrafficDatabase : IDisposable
         [DllImport(Library, EntryPoint = "sqlite3_finalize", CallingConvention = CallingConvention.Cdecl)] internal static extern int Finalize(nint statement);
         [DllImport(Library, EntryPoint = "sqlite3_errmsg", CallingConvention = CallingConvention.Cdecl)] internal static extern nint Error(nint db);
         [DllImport(Library, EntryPoint = "sqlite3_column_double", CallingConvention = CallingConvention.Cdecl)] internal static extern double ColumnDouble(nint statement, int index);
+        [DllImport(Library, EntryPoint = "sqlite3_column_int64", CallingConvention = CallingConvention.Cdecl)] internal static extern long ColumnInt64(nint statement, int index);
         [DllImport(Library, EntryPoint = "sqlite3_column_text", CallingConvention = CallingConvention.Cdecl)] internal static extern nint ColumnText(nint statement, int index);
     }
 }

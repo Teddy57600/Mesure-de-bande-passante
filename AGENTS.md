@@ -7,5 +7,5 @@
 - Utiliser uniquement des versions, résultats et caractéristiques vérifiés ; ne pas inventer un statut CI, une licence ou un lien de dépôt.
 - Conserver les explications utiles et regrouper les détails longs dans des sections repliables si cela facilite la lecture sur GitHub.
 - Lors de la livraison, régénérer `dist` avec `build.ps1` : il ne contient que l’exécutable unique `MiniDebit.exe`, sans README ni visuels.
-- Après toute régénération de `docs/settings-history.png`, lancer `scripts\neutraliser-chemin-capture.ps1` : la capture brute affiche le nom de session Windows dans le chemin de la base.
+- Le titre de la fenêtre des paramètres contient la version : à chaque nouvelle version, refaire les six captures `docs/settings*.png` avec `scripts\regenerer-captures.ps1`. Ce script lance aussi `scripts\neutraliser-chemin-capture.ps1`, indispensable car la capture brute de l’onglet Historique affiche le nom de session Windows dans le chemin de la base.
 - Une modification documentaire seule ne nécessite pas une nouvelle version ni une relance du widget.

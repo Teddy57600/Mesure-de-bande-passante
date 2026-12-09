@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-1.2.4-0078FF?style=flat-square" alt="Version 1.2.4" />
+<img src="https://img.shields.io/badge/version-1.2.5-0078FF?style=flat-square" alt="Version 1.2.5" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/.NET-10-512BD4?style=flat-square" alt=".NET 10" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -182,13 +182,15 @@ L’onglet **Historique** permet d’activer l’enregistrement de **chaque mesu
 
 ![Paramètres de l’historique](docs/settings-history.png)
 
-La base est `%LOCALAPPDATA%\MiniDebit\traffic.sqlite`. La table `measurements` conserve l’horodatage UTC en millisecondes, l’identifiant de session, l’identifiant et le nom de la carte, le délai configuré, la durée réellement mesurée, les octets reçus/envoyés et les débits en octets par seconde. Les volumes proviennent des compteurs de la carte ; aucun contenu de paquet n’est enregistré. Les anciennes données du graphique ne sont pas reconstituées.
+La base est `%LOCALAPPDATA%\MiniDebit\traffic.sqlite`. La vue `measurements` présente, pour chaque mesure, l’horodatage UTC en millisecondes, l’identifiant de session, l’identifiant et le nom de la carte, le délai configuré, la durée réellement mesurée, les octets reçus/envoyés et les débits en octets par seconde. Les volumes proviennent des compteurs de la carte ; aucun contenu de paquet n’est enregistré. Les anciennes données du graphique ne sont pas reconstituées.
+
+Depuis la version 1.2.5, le stockage est compact : la table `samples` ne garde par mesure que l’horodatage, la durée et les octets, et la table `sources` enregistre une seule fois chaque combinaison session / carte / délai. Les débits de la vue sont calculés à partir des octets et de la durée. Une mesure occupe environ 48 octets, index compris, contre environ 185 auparavant. Une base de l’ancien format est convertie automatiquement à la première ouverture, en arrière-plan et sans perte de mesure ; les requêtes existantes sur `measurements` restent valables.
 
 Le minuteur ajoute uniquement la mesure à une file bornée de 256 entrées. Un thread dédié écrit des transactions regroupées toutes les 30 secondes environ, ou à 128 mesures ; son cache SQLite est limité à 256 Kio. L’historique complet n’est jamais chargé en mémoire. MiniDébit utilise la [bibliothèque SQLite fournie par Windows](https://learn.microsoft.com/en-us/windows/apps/develop/data-access/sqlite-data-access), sans bibliothèque supplémentaire à installer ou distribuer. Le coût CPU et mémoire reste faible, mais ne peut pas être nul.
 
 La fermeture normale écrit le dernier lot, avec une attente maximale de deux secondes. Un arrêt brutal peut perdre le dernier lot encore en mémoire, soit environ 30 secondes. Une erreur de stockage ou une file saturée laisse la surveillance fonctionner ; l’état et le nombre de mesures perdues sont consultables dans l’onglet Historique. Une erreur de stockage nécessite de corriger sa cause puis de relancer MiniDébit.
 
-La purge des anciennes mesures intervient lors d’une écriture, chaque jour et après un changement de durée. L’espace libéré est réutilisé par SQLite ; le fichier ne rétrécit pas automatiquement. À 1 000 ms, une journée représente environ 86 400 lignes ; à 250 ms, environ 345 600. Désactiver l’historique arrête les nouvelles mesures sans supprimer la base existante. Pour sauvegarder la base, quitter MiniDébit puis copier `traffic.sqlite`.
+La purge des anciennes mesures intervient lors d’une écriture, chaque jour et après un changement de durée. L’espace libéré est rendu au système : le fichier rétrécit après une purge, par exemple quand la durée de conservation est réduite. À 1 000 ms, une journée représente environ 86 400 lignes, soit environ 4 Mo ; à 250 ms, environ 345 600 lignes. Désactiver l’historique arrête les nouvelles mesures sans supprimer la base existante. Pour sauvegarder la base, quitter MiniDébit puis copier `traffic.sqlite`.
 
 Pour lancer MiniDébit à l’ouverture de session Windows, placer un raccourci vers l’exécutable dans le dossier ouvert par **Win+R → shell:startup**. Conserver **Afficher le widget** coché pour le voir immédiatement ; décocher pour un lancement discret. Aucune entrée de démarrage n’est ajoutée automatiquement.
 
@@ -210,7 +212,9 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 La compilation utilise le SDK 10.0.401 (ou un correctif compatible). Aucune bibliothèque NuGet externe n’est utilisée par le programme ; seuls les paquets du runtime .NET embarqué dans l’exécutable sont téléchargés depuis nuget.org s’ils ne sont pas déjà en cache. `MiniDebit.slnx` contient le programme et les tests. `build.ps1` conserve son état de compilation dans `artifacts\build-home`, vide le dossier `dist` puis y publie un exécutable unique, autonome et compressé : `dist\MiniDebit.exe`.
 
-Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, écriture à la fermeture et erreur de stockage.
+Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, conversion d’une base de l’ancien format, écriture à la fermeture et erreur de stockage.
+
+`scripts\verifier-migration-base.py` contrôle la conversion sur une copie d’une vraie base de l’ancien format, comparée ligne à ligne à l’original ; la base d’origine est seulement lue. `scripts\regenerer-captures.ps1` refait les captures des paramètres de ce guide.
 
 Pour obtenir une capture et un rapport de fonctionnement sans changer les paramètres utilisateur :
 
