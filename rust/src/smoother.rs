@@ -14,8 +14,7 @@ pub struct RateSmoother {
 }
 
 impl RateSmoother {
-    /// Niveau du dernier relevé ; servira à réappliquer le lissage quand les réglages changent.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Niveau du dernier relevé, pour réappliquer le lissage quand les réglages changent.
     pub fn level(&self) -> Option<i32> {
         self.previous_level
     }

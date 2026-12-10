@@ -277,25 +277,40 @@ La capture utilise des données de démonstration.
 
 La version Rust s’appuie directement sur l’API Windows (crate [`windows`](https://crates.io/crates/windows)) et dessine avec GDI+, sans bibliothèque d’interface intermédiaire. La mise en page est celle de la version C# ; les angles de la fenêtre sont lissés.
 
-| | Version C# 1.2.8 | Version Rust 2.0.0-alpha.1 |
+| | Version C# 1.2.8 | Version Rust 2.0.0-alpha.2 |
 |---|---|---|
-| Exécutable | `dist\MiniDebit.exe`, environ 52 Mo | `rust\dist\MiniDebitRust.exe`, environ 0,5 Mo |
+| Exécutable | `dist\MiniDebit.exe`, environ 52 Mo | `rust\dist\MiniDebitRust.exe`, environ 0,6 Mo |
 | Mémoire privée | environ 21 Mio | environ 3,5 Mio |
 | Mémoire de travail | environ 78 Mio | environ 20 Mio |
 | Processeur | environ 1,4 % d’un cœur | environ 0,2 % d’un cœur |
 
-Ces valeurs viennent du diagnostic de 32 secondes (`--smoke-report`) lancé sur le même PC, avec le profil livré et une mesure par seconde ; la version C# y recherche en plus l’IPv4 publique. Elles varient selon l’ordinateur et le trafic : sur six essais de la version Rust, le processeur est resté entre 0 et 0,3 % d’un cœur, sauf un essai à 1,3 % ; la version C# n’a été mesurée qu’une fois.
+Ces valeurs viennent du diagnostic de 32 secondes (`--smoke-report`) lancé sur le même PC, avec le profil livré et une mesure par seconde ; la version C# y recherche en plus l’IPv4 publique. Elles varient selon l’ordinateur et le trafic : sur six essais de la version Rust, le processeur est resté entre 0 et 0,3 % d’un cœur, sauf un essai à 1,3 % ; la version C# n’a été mesurée qu’une fois. Ces essais datent de la 2.0.0-alpha.1 ; un essai de la 2.0.0-alpha.2 donne 3,4 Mio, 19,3 Mio et 0,05 % d’un cœur.
 
 | | Fonctions |
 |---|---|
-| ✅ **Déjà reprises** | Mesure par carte (automatique, carte précise ou cumul), graphique réception / envoi avec maximum et moyenne, lissage des débits, apparence lue dans les réglages (thème, couleurs, polices, grille, cadre, bandeau compact, opacité), bandeau au survol, déplacement avec accrochage aux bords, redimensionnement par le coin inférieur droit, icône de notification et menu, infobulle, instance unique. |
-| ⏳ **Pas encore** | Fenêtre des paramètres, historique SQLite et reprise du graphique, fenêtre Consommation, IPv4 publique, export CSV, lancement avec Windows. |
+| ✅ **Déjà reprises** | Mesure par carte (automatique, carte précise ou cumul), graphique réception / envoi avec maximum et moyenne, lissage des débits, apparence lue dans les réglages (thème, couleurs, polices, grille, cadre, bandeau compact, opacité), fenêtre des paramètres à six onglets avec aperçus, appliquée au widget dès l’enregistrement, bandeau au survol, déplacement avec accrochage aux bords, redimensionnement par le coin inférieur droit, icône de notification et menu, infobulle, instance unique. |
+| ⏳ **Pas encore** | Historique SQLite et reprise du graphique, fenêtre Consommation, IPv4 publique, export CSV, lancement avec Windows. |
 
 - Les deux versions peuvent fonctionner en même temps : chacune a sa propre instance unique.
-- Les réglages de la version Rust sont dans `%LOCALAPPDATA%\MiniDebitRust\settings.json`, au même format que ceux de la version C#. Au premier lancement, elle reprend ceux de la version C# s’ils existent, sauf la position ; le fichier de la version C# est seulement lu, jamais modifié. En attendant la fenêtre des paramètres, les réglages se modifient dans ce fichier, MiniDébit fermé.
-- Le numéro de version figure en tête du menu contextuel et dans les propriétés de l’exécutable.
+- Les réglages de la version Rust sont dans `%LOCALAPPDATA%\MiniDebitRust\settings.json`, au même format que ceux de la version C#. Au premier lancement, elle reprend ceux de la version C# s’ils existent, sauf la position ; le fichier de la version C# est seulement lu, jamais modifié.
+- Le numéro de version figure en tête du menu contextuel, dans le titre de la fenêtre des paramètres et dans les propriétés de l’exécutable.
 
-Les tests et le diagnostic vérifient les calculs, la lecture réelle des cartes Windows, le rendu, l’affichage du bandeau au survol, l’accrochage aux bords et l’instance unique. Restent à confirmer à l’usage : les gestes réels à la souris (déplacement, redimensionnement), le menu de l’icône de notification, l’infobulle et les écrans réglés à plus de 100 %.
+### Fenêtre des paramètres
+
+![Fenêtre des paramètres de la version Rust, onglet Général](docs/settings-rust.png)
+
+Elle s’ouvre comme dans la version C# : roue dentée du bandeau, double-clic sur le widget, <kbd>Ctrl</kbd> + <kbd>,</kbd> ou « Paramètres… » dans le menu. Elle reprend les six onglets (Général, Graphique, Débits, Historique, Cadre, Texte Max), leurs aperçus sur données d’exemple et les boutons « Rétablir… ». « Enregistrer » applique les réglages au widget sans le relancer et les écrit dans `settings.json` ; « Annuler » ne change rien.
+
+Écarts avec la version C# :
+
+- « Lancer MiniDébit avec Windows » et « Afficher l’IPv4 publique » sont grisés : ces fonctions ne sont pas encore reprises. Le réglage de l’IPv4 publique est conservé tel quel dans le fichier.
+- Onglet Historique : les deux réglages sont mémorisés mais sans effet tant que l’historique SQLite n’est pas repris ; le chemin de la base et son état ne sont pas affichés.
+- Les champs numériques n’affichent pas de séparateur de milliers (`1000` au lieu de `1 000`).
+- La fenêtre ne bloque pas le widget pendant qu’elle est ouverte ; une seconde demande ramène la fenêtre déjà ouverte.
+- Elle garde l’échelle de l’écran où elle s’ouvre : la déplacer vers un écran réglé à une autre échelle ne la redimensionne pas.
+- Allonger la période affichée ne recharge pas le graphique depuis l’historique (prévu avec l’historique SQLite).
+
+Les tests et le diagnostic vérifient les calculs, la lecture réelle des cartes Windows, le rendu, l’affichage du bandeau au survol, l’accrochage aux bords et l’instance unique. Pour la fenêtre des paramètres, ils vérifient les six onglets sur capture (réglages par défaut et réglages d’essai en thème sombre) et, par les messages qu’émettraient les contrôles : l’ouverture à côté du widget, l’enregistrement appliqué au widget, l’annulation, les touches <kbd>Entrée</kbd> et <kbd>Échap</kbd>, une saisie illisible ou hors limites et le bouton « Rétablir le cadre par défaut ». Restent à confirmer à l’usage : les gestes réels à la souris (déplacement, redimensionnement), le menu de l’icône de notification, l’infobulle, les écrans réglés à plus de 100 % et, dans la fenêtre des paramètres, les sélecteurs de couleur et de police, les flèches des champs numériques et la navigation au clavier (<kbd>Tab</kbd>).
 
 Pour compiler, tester et publier, avec la chaîne Rust `x86_64-pc-windows-msvc` :
 
@@ -303,4 +318,4 @@ Pour compiler, tester et publier, avec la chaîne Rust `x86_64-pc-windows-msvc` 
 .\rust\build.ps1 -Test
 ```
 
-Le script lance les tests puis publie l’exécutable unique `rust\dist\MiniDebitRust.exe`. Il est autonome : il ne dépend ni du runtime .NET ni du redistribuable Visual C++. Le dossier `dist` de la version C# n’est pas touché. `scripts\verifier-rust.ps1` contrôle ensuite l’exécutable publié en mode diagnostic, sans écrire aucun réglage : contrôle interne du câblage (`--self-check`), captures (`--capture`, `--capture-hover`, `--demo-chart`) et mesure réelle (`--smoke-report`). Comme pour la version C#, `--diagnostic-settings chemin.json` et `--compact` permettent d’essayer d’autres réglages.
+Le script lance les tests puis publie l’exécutable unique `rust\dist\MiniDebitRust.exe`. Il est autonome : il ne dépend ni du runtime .NET ni du redistribuable Visual C++. Le dossier `dist` de la version C# n’est pas touché. `scripts\verifier-rust.ps1` contrôle ensuite l’exécutable publié en mode diagnostic, sans écrire aucun réglage : contrôle interne du câblage, fenêtre des paramètres comprise (`--self-check`), captures du widget (`--capture`, `--capture-hover`, `--demo-chart`), captures des six onglets des paramètres (`--capture-settings`, `--capture-graph-settings`, `--capture-rate-settings`, `--capture-history-settings`, `--capture-frame-settings`, `--capture-max-settings`) et mesure réelle (`--smoke-report`). Comme pour la version C#, `--diagnostic-settings chemin.json` et `--compact` permettent d’essayer d’autres réglages.

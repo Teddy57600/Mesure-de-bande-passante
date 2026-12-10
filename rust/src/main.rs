@@ -5,8 +5,11 @@ mod gdip;
 mod monitor;
 mod placement;
 mod render;
+mod screen;
 mod settings;
+mod settings_window;
 mod smoother;
+mod surface;
 mod units;
 mod widget;
 
@@ -52,6 +55,17 @@ fn run() -> i32 {
     // sans icône de notification et sans rien écrire dans ses réglages.
     let self_check = argument(&arguments, "--self-check");
     let diagnostic = capture.is_some() || capture_hover.is_some() || report.is_some() || self_check.is_some();
+
+    // Captures de la fenêtre des paramètres, seule, pour la documentation : une option par onglet.
+    let tabs = ["--capture-settings", "--capture-graph-settings", "--capture-rate-settings", "--capture-history-settings", "--capture-frame-settings", "--capture-max-settings"];
+    if let Some((tab, path)) = tabs.iter().enumerate().rev().find_map(|(tab, name)| Some((tab, argument(&arguments, name)?))) {
+        let mut settings = argument(&arguments, "--diagnostic-settings").map_or_else(Settings::create_defaults, |path| Settings::load(&path));
+        if has("--compact") {
+            settings.rates.compact = true;
+        }
+        let Some(_graphics) = gdip::Session::start() else { return 1 };
+        return settings_window::run_capture(&settings, tab, path);
+    }
 
     let instance = if diagnostic { None } else { Some(single_instance()) };
     let handles = match instance {

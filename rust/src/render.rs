@@ -384,6 +384,69 @@ fn frame(g: &Graphics, bounds: RectF, settings: &Settings) {
     g.draw_path(&pen, &Path::round(shape, (CORNER_RADIUS - width / 2.0).max(1.0)));
 }
 
+/// Hauteur du bandeau des débits pour ces réglages, en pixels logiques.
+pub fn rate_band_height(fonts: &Fonts, compact: bool) -> f32 {
+    RateLayout::measure(fonts, compact).height
+}
+
+fn sample_points(chart: &RectF, values: &[f32]) -> Vec<PointF> {
+    let step = chart.Width / (values.len() - 1) as f32;
+    values.iter().enumerate().map(|(i, value)| point(chart.X + i as f32 * step, bottom(chart) - value * chart.Height)).collect()
+}
+
+/// Aperçu du graphique (onglets Graphique et Texte Max), sur des données d'exemple.
+pub fn preview_graph(g: &Graphics, fonts: &Fonts, settings: &Settings, force_maximum: bool, width: f32, height: f32) {
+    let mut style = settings.graph.clone();
+    style.show_maximum |= force_maximum;
+    let dark = settings.dark;
+    let margin = style.margin_pixels as f32 + 1.0;
+    g.clear(style.background(dark).opaque());
+    let badge_height = if style.show_maximum || style.show_average { 28.0 } else { 0.0 };
+    let chart = rect(margin, margin + badge_height, width - 2.0 * margin, (height - 2.0 * margin - badge_height).max(1.0));
+    backdrop(g, chart, &style, dark);
+    let up = [0.04, 0.06, 0.08, 0.3, 0.12, 0.07, 0.1, 0.24, 0.06, 0.08, 0.16, 0.04, 0.07];
+    let down = [0.07, 0.12, 0.06, 0.62, 0.24, 0.16, 0.08, 0.44, 0.18, 0.09, 0.8, 0.18, 0.1];
+    curve(g, chart, &sample_points(&chart, &up), style.sending(), &style);
+    curve(g, chart, &sample_points(&chart, &down), style.reception(), &style);
+    let peak = TrafficPeak { rate: 80_000.0, reception: true };
+    let average = TrafficAverage { down: 27_000.0, up: 11_000.0, seconds: 60.0 };
+    statistics(g, rect(margin, margin, chart.Width, 24.0), &style, dark, &fonts.statistic, peak, average, false);
+    guides(g, chart, &style, peak, average, 100_000.0);
+}
+
+/// Aperçu du bandeau des débits (onglet Débits).
+pub fn preview_rates(g: &Graphics, fonts: &Fonts, settings: &Settings, width: f32, height: f32) {
+    let layout = RateLayout::measure(fonts, settings.rates.compact);
+    rates(g, rect(0.0, 0.0, width, height), &units::rate(22_100.0, false), &units::rate(7_700.0, false), settings, fonts, &layout);
+}
+
+/// Aperçu du cadre autour du graphique et du bandeau (onglet Cadre).
+pub fn preview_frame(g: &Graphics, fonts: &Fonts, settings: &Settings, width: f32, height: f32) {
+    let (style, dark) = (&settings.graph, settings.dark);
+    g.clear(if dark { Rgb::new(20, 26, 36) } else { Rgb::new(246, 249, 253) }.opaque());
+    let inset = settings.frame.inset();
+    let layout = RateLayout::measure(fonts, settings.rates.compact);
+    let margin = inset + style.margin_pixels as f32;
+    let chart = rect(margin, margin, width - 2.0 * margin, (height - 2.0 * margin - layout.height).max(1.0));
+    backdrop(g, chart, style, dark);
+    curve(g, chart, &sample_points(&chart, &[0.05, 0.12, 0.08, 0.35, 0.15, 0.06, 0.25, 0.09]), style.sending(), style);
+    curve(g, chart, &sample_points(&chart, &[0.08, 0.3, 0.1, 0.65, 0.24, 0.4, 0.12, 0.2]), style.reception(), style);
+    if style.show_average && chart.Height >= 6.0 && chart.Width >= 12.0 {
+        // Petits triangles de moyenne sur les bords, comme dans l'aperçu de la version C#.
+        for (rate, color, reception) in [(18_000.0f32, style.reception(), true), (9_000.0, style.sending(), false)] {
+            let y = (bottom(&chart) - (rate / 100_000.0).clamp(0.0, 1.0) * chart.Height).clamp(chart.Y + 3.0, bottom(&chart) - 3.0);
+            let (tip, edge) = if reception { (chart.X + 6.0, chart.X + 0.5) } else { (right(&chart) - 6.0, right(&chart) - 0.5) };
+            let marker = Path::new();
+            marker.add_lines(&[point(edge, y - 3.0), point(tip, y), point(edge, y + 3.0)]);
+            marker.close();
+            g.fill_path(color.opaque(), &marker);
+        }
+    }
+    let band = rect(inset, height - inset - layout.height, width - 2.0 * inset, layout.height);
+    rates(g, band, &units::rate(22_100.0, false), &units::rate(7_700.0, false), settings, fonts, &layout);
+    frame(g, rect(0.0, 0.0, width, height), settings);
+}
+
 /// Arrondit les angles d'une image à alpha prémultiplié, avec un bord lissé : la fenêtre
 /// à transparence par pixel n'a ainsi pas les angles crénelés d'une région Windows.
 pub fn round_corners(pixels: &mut [u8], width: usize, height: usize, radius: f32) {

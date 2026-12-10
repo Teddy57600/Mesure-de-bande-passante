@@ -308,6 +308,10 @@ impl Graphics {
     }
 
 
+    pub fn clear(&self, argb: u32) {
+        unsafe { GdipGraphicsClear(self.0, argb) };
+    }
+
     pub fn scale(&self, factor: f32) {
         unsafe { GdipScaleWorldTransform(self.0, factor, factor, MatrixOrderPrepend) };
     }

@@ -26,6 +26,11 @@ fn localized(text: String, separator: char) -> String {
     if separator == '.' { text } else { text.replace('.', &separator.to_string()) }
 }
 
+/// Nombre à décimales fixes, avec le séparateur décimal de l'utilisateur.
+pub fn number(value: f64, decimals: usize) -> String {
+    localized(fixed(value, decimals), decimal_separator())
+}
+
 pub fn rate_with(bytes_per_second: f64, bits: bool, separator: char) -> String {
     let mut value = bytes_per_second.max(0.0) * if bits { 8.0 } else { 1.0 };
     let units: [&str; 5] =

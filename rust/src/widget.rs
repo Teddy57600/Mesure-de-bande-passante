@@ -5,19 +5,17 @@ use crate::gdip::{self, wide};
 use crate::monitor::{NetworkMonitor, Sample, TrafficAverage, TrafficPeak};
 use crate::placement::{self, Bounds, WindowDrag};
 use crate::render::{self, Fonts, Scene};
+use crate::screen::{cursor_position, dpi_scale, window_bounds, working_area};
 use crate::settings::Settings;
 use crate::smoother::RateSmoother;
+use crate::surface::Surface;
 use crate::units;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, FILETIME, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_OBJECT_0, WPARAM};
-use windows::Win32::Graphics::Gdi::{
-    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
-    MonitorFromPoint, ScreenToClient, SelectObject,
-};
+use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, INFINITE, WaitForSingleObject};
@@ -25,8 +23,10 @@ use windows::Win32::UI::Controls::{
     ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW,
     TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
-use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_OEM_COMMA,
+    VK_RETURN,
+};
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, PWSTR, w};
@@ -43,6 +43,7 @@ const MENU_TOGGLE: usize = 1;
 const MENU_ON_TOP: usize = 2;
 const MENU_RESET: usize = 3;
 const MENU_QUIT: usize = 4;
+const MENU_SETTINGS: usize = 5;
 
 const MINIMUM_SIZE: (f32, f32) = (270.0, 145.0);
 const MAXIMUM_SIZE: (f32, f32) = (1000.0, 600.0);
@@ -81,55 +82,6 @@ enum Action {
     Resize(i32, i32),
     Topmost(bool),
     Warn(String),
-}
-
-/// Image de la fenêtre : section DIB 32 bits dans un contexte mémoire.
-struct Surface {
-    dc: HDC,
-    bitmap: HBITMAP,
-    previous: HGDIOBJ,
-    pixels: *mut u8,
-    width: i32,
-    height: i32,
-}
-
-impl Surface {
-    fn new(width: i32, height: i32) -> Option<Surface> {
-        let header = BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: width,
-            biHeight: -height, // Hauteur négative : première ligne en haut.
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        };
-        let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
-        unsafe {
-            let dc = CreateCompatibleDC(None);
-            let mut pixels = std::ptr::null_mut();
-            let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0) else {
-                let _ = DeleteDC(dc);
-                return None;
-            };
-            let previous = SelectObject(dc, bitmap.into());
-            Some(Surface { dc, bitmap, previous, pixels: pixels as *mut u8, width, height })
-        }
-    }
-
-    fn bytes(&mut self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.pixels, self.width as usize * self.height as usize * 4) }
-    }
-}
-
-impl Drop for Surface {
-    fn drop(&mut self) {
-        unsafe {
-            SelectObject(self.dc, self.previous);
-            let _ = DeleteObject(self.bitmap.into());
-            let _ = DeleteDC(self.dc);
-        }
-    }
 }
 
 struct App {
@@ -180,40 +132,6 @@ thread_local! {
 /// Accès à l'état, refusé (None) si un appel est déjà en cours plus haut dans la pile.
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|cell| cell.try_borrow_mut().ok().and_then(|mut guard| guard.as_mut().map(f)))
-}
-
-fn cursor_position() -> POINT {
-    let mut point = POINT::default();
-    unsafe {
-        let _ = GetCursorPos(&mut point);
-    }
-    point
-}
-
-fn window_bounds(hwnd: HWND) -> Bounds {
-    let mut rect = RECT::default();
-    unsafe {
-        let _ = GetWindowRect(hwnd, &mut rect);
-    }
-    Bounds { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
-}
-
-/// Zone utilisable (hors barre des tâches) de l'écran sous un point, ou de l'écran principal.
-fn working_area(point: Option<POINT>) -> Bounds {
-    let monitor = match point {
-        Some(point) => unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) },
-        None => unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) },
-    };
-    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-    unsafe {
-        let _ = GetMonitorInfoW(monitor, &mut info);
-    }
-    Bounds { left: info.rcWork.left, top: info.rcWork.top, right: info.rcWork.right, bottom: info.rcWork.bottom }
-}
-
-fn dpi_scale(hwnd: HWND) -> f32 {
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
 }
 
 fn filetime_seconds(time: FILETIME) -> f64 {
@@ -496,6 +414,31 @@ impl App {
         true
     }
 
+    /// Nouveaux réglages venus de la fenêtre des paramètres ; position et taille restent celles
+    /// de la fenêtre. Renvoie ce que l'appelant doit régler hors de l'état : premier plan, délai.
+    fn apply(&mut self, mut new: Settings) -> (bool, u32) {
+        let measurement_changed = new.adapter_id != self.settings.adapter_id;
+        (new.x, new.y, new.width, new.height) = (self.settings.x, self.settings.y, self.settings.width, self.settings.height);
+        new.normalize();
+        self.settings = new;
+        self.fonts = Fonts::new(&self.settings);
+        if measurement_changed {
+            // Autre carte : volumes de session et graphique repartent de zéro.
+            self.monitor.reset();
+            self.smoother.reset();
+            self.history.clear();
+            self.current = Sample::default();
+            self.tick();
+        }
+        let level = self.settings.rates.smoothing_level;
+        if self.smoother.level() != Some(level) {
+            self.smoother.update(&self.current, level, !self.displayed_adapter.is_empty());
+        }
+        self.trim_history();
+        self.update_statistics();
+        (self.settings.always_on_top, self.settings.interval_ms as u32)
+    }
+
     fn visibility_changed(&mut self) {
         self.pointer_inside = self.pointer_over_window();
         self.hover = -1;
@@ -699,7 +642,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
     add(MF_STRING | MF_GRAYED, 0, &format!("{TITLE} {VERSION} (Rust)"));
     add(MF_SEPARATOR, 0, "");
     add(MF_STRING, MENU_TOGGLE, if visible { "Masquer" } else { "Afficher" });
-    add(MF_STRING | MF_GRAYED, 0, "Paramètres… (à venir)");
+    add(MF_STRING, MENU_SETTINGS, "Paramètres…");
     add(MF_STRING | MF_GRAYED, 0, "Consommation… (à venir)");
     add(MF_STRING | if on_top { MF_CHECKED } else { MF_UNCHECKED }, MENU_ON_TOP, "Toujours au premier plan");
     add(MF_STRING, MENU_RESET, "Remettre les compteurs à zéro");
@@ -733,6 +676,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
             Action::None
         }
         MENU_QUIT => Action::Close,
+        MENU_SETTINGS => Action::Settings,
         _ => Action::None,
     };
     perform(hwnd, action);
@@ -760,16 +704,11 @@ fn perform(hwnd: HWND, action: Action) {
             let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
         Action::Settings => {
-            let path = crate::settings::settings_path();
-            message_box(
-                hwnd,
-                &format!(
-                    "La fenêtre des paramètres n’existe pas encore dans cette version Rust ({VERSION}).\n\n\
-                     En attendant, les réglages se modifient dans ce fichier, MiniDébit fermé :\n{}",
-                    path.display()
-                ),
-                MB_OK | MB_ICONINFORMATION,
-            );
+            // À côté du widget s'il est visible ; un diagnostic ne prend pas le focus.
+            let request = with_app(|app| (app.settings.clone(), app.visible().then(|| window_bounds(hwnd)), !app.options.enabled));
+            if let Some((settings, beside, activate)) = request {
+                crate::settings_window::open(Some(hwnd), &settings, beside, activate);
+            }
         }
         Action::Drag(pointer) => unsafe {
             // Windows prend en charge le déplacement, comme pour une barre de titre.
@@ -838,10 +777,12 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
     let free = moved(area.left + 300, middle) == (true, area.left + 300, middle);
     let kept_inside = moved(area.left - 500, area.bottom + 500) == (true, area.left, area.bottom - height);
 
+    let settings_checks = settings_check(hwnd, path);
+
     send(WM_KEYDOWN, VK_ESCAPE.0 as usize, 0);
     let escape_hides = !state().2;
 
-    let checks = [
+    let mut checks = vec![
         ("HeaderHiddenWithoutPointer", header_hidden_before),
         ("HeaderShownOnHover", header_on_hover),
         ("SettingsButtonHover", settings_button),
@@ -856,6 +797,7 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
         ("KeptInsideWorkingArea", kept_inside),
         ("EscapeHides", escape_hides),
     ];
+    checks.extend(settings_checks);
     let passed = checks.iter().all(|(_, ok)| *ok);
     let report: serde_json::Map<String, serde_json::Value> =
         checks.iter().map(|(name, ok)| (name.to_string(), serde_json::Value::Bool(*ok))).chain([("AllPassed".to_string(), passed.into())]).collect();
@@ -863,6 +805,146 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
         let _ = std::fs::create_dir_all(folder);
     }
     serde_json::to_string_pretty(&report).is_ok_and(|json| std::fs::write(path, json).is_ok()) && passed
+}
+
+/// Contrôle interne de la fenêtre des paramètres : l'ouvre comme le fait la roue dentée, y fait
+/// des choix par les messages qu'émettraient les contrôles, puis vérifie que « Enregistrer »
+/// les applique au widget et qu'« Annuler » ne change rien. En diagnostic, rien n'est écrit.
+/// Une capture du widget après l'enregistrement est déposée à côté du rapport.
+fn settings_check(hwnd: HWND, report: &Path) -> Vec<(&'static str, bool)> {
+    use crate::settings_window::{self, TestControls};
+    let message = |window: HWND, message: u32, wparam: usize, lparam: isize| unsafe {
+        SendMessageW(window, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0
+    };
+    // Notification d'un contrôle à la fenêtre des paramètres, comme après un vrai choix.
+    let notify = |controls: &TestControls, control: HWND, code: u32| {
+        let id = unsafe { GetDlgCtrlID(control) } as usize;
+        message(controls.window, WM_COMMAND, (code as usize) << 16 | id, control.0 as isize);
+    };
+    let choose = |controls: &TestControls, combo: HWND, index: usize| {
+        message(combo, CB_SETCURSEL, index, 0);
+        notify(controls, combo, CBN_SELCHANGE);
+    };
+    let check = |controls: &TestControls, box_: HWND, on: bool| {
+        message(box_, BM_SETCHECK, on as usize, 0);
+        notify(controls, box_, BN_CLICKED);
+    };
+    // La saisie prévient d'elle-même la fenêtre (EN_CHANGE).
+    let type_text = |edit: HWND, text: &str| unsafe {
+        let text = wide(text);
+        let _ = SetWindowTextW(edit, PCWSTR(text.as_ptr()));
+    };
+    let text_of = |window: HWND| {
+        let mut buffer = [0u16; 64];
+        let length = unsafe { GetWindowTextW(window, &mut buffer) }.max(0) as usize;
+        String::from_utf16_lossy(&buffer[..length])
+    };
+    let open = || {
+        perform(hwnd, Action::Settings);
+        settings_window::test_controls()
+    };
+    let button = |controls: &TestControls, id: MESSAGEBOX_RESULT| {
+        message(controls.window, WM_COMMAND, id.0 as usize, 0);
+    };
+    // Réglages du widget que ce contrôle modifie : thème sombre, opacité, cadre, carte.
+    let applied = || with_app(|app| (app.settings.dark, app.settings.opacity_percent, app.settings.frame.enabled, app.settings.adapter_id.clone()));
+    let closed = || settings_window::handle().is_none();
+    let mut checks = Vec::new();
+
+    let before = applied();
+    let Some(controls) = open() else { return vec![("SettingsOpen", false)] };
+    let window = controls.window;
+    checks.push(("SettingsOpen", settings_window::handle() == Some(window) && unsafe { IsWindowVisible(window) }.as_bool()));
+    // Placée à côté du widget : dans une zone utilisable, sans le recouvrir.
+    let (placed, widget) = (window_bounds(window), window_bounds(hwnd));
+    let inside = crate::screen::working_areas(widget).iter().any(|area| area.contains(&placed));
+    checks.push(("SettingsBesideWidget", inside && placed.overlap(&widget) == 0));
+    // Une seconde demande ramène la même fenêtre.
+    checks.push(("SettingsSingleWindow", open().is_some_and(|again| again.window == window)));
+
+    choose(&controls, controls.theme, 0);
+    type_text(controls.opacity, "60");
+    check(&controls, controls.frame_enabled, false);
+    choose(&controls, controls.adapter, 1);
+    checks.push(("SettingsNotAppliedBeforeSave", applied() == before));
+    button(&controls, IDOK);
+    checks.push(("SettingsSavedToWidget", applied() == Some((true, 60, false, "all".to_string()))));
+    checks.push(("SettingsClosedAfterSave", closed()));
+    let captured = with_app(|app| {
+        if app.options.demo_chart {
+            // Le changement de carte a vidé le graphique.
+            app.seed_preview();
+        }
+        app.capture_preview(&report.with_file_name("widget-apres-parametres.png"), false)
+    });
+    checks.push(("WidgetRenderedAfterSave", captured == Some(true)));
+
+    // À la réouverture, la fenêtre montre les réglages enregistrés ; Annuler ne change rien.
+    let Some(controls) = open() else { return checks.into_iter().chain([("SettingsReopen", false)]).collect() };
+    let shown = message(controls.theme, CB_GETCURSEL, 0, 0) == 0
+        && text_of(controls.opacity) == "60"
+        && message(controls.frame_enabled, BM_GETCHECK, 0, 0) == 0
+        && message(controls.adapter, CB_GETCURSEL, 0, 0) == 1;
+    checks.push(("SettingsReopenedWithSavedValues", shown));
+    let saved = applied();
+    choose(&controls, controls.theme, 1);
+    type_text(controls.opacity, "45");
+    check(&controls, controls.frame_enabled, true);
+    choose(&controls, controls.adapter, 0);
+    button(&controls, IDCANCEL);
+    checks.push(("CancelChangesNothing", applied() == saved));
+    checks.push(("SettingsClosedAfterCancel", closed()));
+
+    // « Rétablir le cadre par défaut » recoche le cadre, que l'enregistrement précédent a retiré.
+    let reset = open().is_some_and(|controls| {
+        notify(&controls, controls.reset_frame, BN_CLICKED);
+        let restored = message(controls.frame_enabled, BM_GETCHECK, 0, 0) == 1;
+        button(&controls, IDCANCEL);
+        !controls.reset_frame.is_invalid() && restored
+    });
+    checks.push(("ResetFrameRestoresDefault", reset));
+
+    // Clavier : la touche passe par le même traitement que dans la boucle de messages.
+    // Entrée enregistre, Échap annule.
+    let opacity_after_key = |entry: &str, key: VIRTUAL_KEY| {
+        let controls = open()?;
+        type_text(controls.opacity, entry);
+        let pressed = MSG { hwnd: controls.opacity, message: WM_KEYDOWN, wParam: WPARAM(key.0 as usize), ..Default::default() };
+        let handled = unsafe { IsDialogMessageW(controls.window, &pressed) }.as_bool();
+        applied().map(|(_, opacity, _, _)| (handled, opacity, closed()))
+    };
+    checks.push(("EnterSaves", opacity_after_key("70", VK_RETURN) == Some((true, 70, true))));
+    checks.push(("EscapeCancels", opacity_after_key("50", VK_ESCAPE) == Some((true, 70, true))));
+
+    // Saisie illisible : la dernière valeur valide est gardée. Saisie hors limites : ramenée à la borne.
+    let opacity_after = |entry: &str| {
+        let controls = open()?;
+        type_text(controls.opacity, entry);
+        button(&controls, IDOK);
+        applied().map(|(_, opacity, _, _)| opacity)
+    };
+    checks.push(("UnreadableEntryKeepsValue", opacity_after("abc") == Some(70)));
+    checks.push(("OutOfRangeEntryClamped", opacity_after("5") == Some(35) && closed()));
+    checks
+}
+
+/// Applique au widget les réglages enregistrés dans la fenêtre des paramètres, puis les mémorise.
+pub fn apply_settings(settings: Settings) {
+    let Some((hwnd, (on_top, interval))) = with_app(|app| (app.hwnd, app.apply(settings))) else { return };
+    unsafe {
+        let after = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        SetTimer(Some(hwnd), TIMER_MEASURE, interval, None);
+    }
+    let error = with_app(|app| {
+        app.update_tray_tip();
+        app.refresh_tooltip();
+        app.render();
+        app.save_settings()
+    });
+    if let Some(Some(error)) = error {
+        message_box(hwnd, &error, MB_OK | MB_ICONWARNING);
+    }
 }
 
 fn taskbar_created() -> u32 {
@@ -944,6 +1026,8 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             return LRESULT(0);
         }
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => Some(Action::Hide),
+        // Ctrl+, ouvre les paramètres.
+        WM_KEYDOWN if wparam.0 == VK_OEM_COMMA.0 as usize && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => Some(Action::Settings),
         WM_MOVING => {
             let handled = with_app(|app| app.moving(unsafe { &mut *(lparam.0 as *mut RECT) })).unwrap_or(false);
             if handled {
@@ -1150,6 +1234,10 @@ pub fn run(options: Options) -> i32 {
 
         let mut message = MSG::default();
         while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            // Tabulation, Entrée et Échap dans la fenêtre des paramètres.
+            if crate::settings_window::handle().is_some_and(|window| IsDialogMessageW(window, &message).as_bool()) {
+                continue;
+            }
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
