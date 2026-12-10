@@ -5,3 +5,4 @@ artifacts/
 resultats/
 .vs/
 *.user
+target/

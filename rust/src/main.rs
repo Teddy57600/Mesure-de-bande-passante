@@ -1,0 +1,101 @@
+//! MiniDébit, version Rust : widget Windows de suivi du trafic réseau.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod gdip;
+mod monitor;
+mod placement;
+mod render;
+mod settings;
+mod smoother;
+mod units;
+mod widget;
+
+use settings::Settings;
+use std::path::PathBuf;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, ReleaseMutex, SetEvent, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+use windows::core::w;
+
+/// Chemin complet qui suit une option de la ligne de commande.
+fn argument(arguments: &[String], name: &str) -> Option<PathBuf> {
+    let index = arguments.iter().position(|a| a == name)?;
+    let value = PathBuf::from(arguments.get(index + 1)?);
+    Some(std::path::absolute(&value).unwrap_or(value))
+}
+
+/// Instance unique : `None` si un autre MiniDébit (Rust) tourne déjà ; il est alors prié de se réafficher.
+/// Les noms diffèrent de ceux de la version C# : les deux versions peuvent tourner côte à côte.
+fn single_instance() -> Option<(HANDLE, HANDLE)> {
+    unsafe {
+        let mutex = CreateMutexW(None, false, w!("Local\\MiniDebitRust.Widget")).ok()?;
+        let activation = CreateEventW(None, false, false, w!("Local\\MiniDebitRust.Widget.Activate")).ok()?;
+        let wait = WaitForSingleObject(mutex, 0);
+        if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
+            return Some((mutex, activation));
+        }
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let _ = SetEvent(activation);
+        let _ = CloseHandle(activation);
+        let _ = CloseHandle(mutex);
+        None
+    }
+}
+
+fn run() -> i32 {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let has = |name: &str| arguments.iter().any(|a| a == name);
+    let capture = argument(&arguments, "--capture");
+    let capture_hover = argument(&arguments, "--capture-hover");
+    let report = argument(&arguments, "--smoke-report");
+    // Un diagnostic tourne à côté du widget de l'utilisateur, sans instance unique,
+    // sans icône de notification et sans rien écrire dans ses réglages.
+    let self_check = argument(&arguments, "--self-check");
+    let diagnostic = capture.is_some() || capture_hover.is_some() || report.is_some() || self_check.is_some();
+
+    let instance = if diagnostic { None } else { Some(single_instance()) };
+    let handles = match instance {
+        Some(None) => return 0,
+        Some(Some(handles)) => Some(handles),
+        None => None,
+    };
+
+    let (mut settings, settings_path) = if diagnostic {
+        (argument(&arguments, "--diagnostic-settings").map_or_else(Settings::create_defaults, |path| Settings::load(&path)), None)
+    } else {
+        let path = settings::settings_path();
+        (Settings::load_or_import(&path, &settings::csharp_settings_path()).0, Some(path))
+    };
+    if diagnostic {
+        settings.always_on_top = false;
+        if has("--compact") {
+            settings.rates.compact = true;
+        }
+    }
+
+    let code = {
+        let Some(_graphics) = gdip::Session::start() else { return 1 };
+        widget::run(widget::Options {
+            settings,
+            settings_path,
+            diagnostic,
+            capture,
+            capture_hover,
+            report,
+            self_check,
+            demo_chart: has("--demo-chart"),
+            long_benchmark: has("--long-benchmark"),
+            activation: handles.map(|(_, activation)| activation),
+        })
+    };
+    if let Some((mutex, _)) = handles {
+        unsafe {
+            let _ = ReleaseMutex(mutex);
+        }
+    }
+    code
+}
+
+fn main() {
+    std::process::exit(run());
+}

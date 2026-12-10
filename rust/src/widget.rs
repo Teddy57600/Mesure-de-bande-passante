@@ -1,0 +1,1160 @@
+//! Fenêtre du widget : sans bordure, à transparence par pixel, toujours au premier plan,
+//! avec icône de notification et menu contextuel.
+
+use crate::gdip::{self, wide};
+use crate::monitor::{NetworkMonitor, Sample, TrafficAverage, TrafficPeak};
+use crate::placement::{self, Bounds, WindowDrag};
+use crate::render::{self, Fonts, Scene};
+use crate::settings::Settings;
+use crate::smoother::RateSmoother;
+use crate::units;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use windows::Win32::Foundation::{COLORREF, FILETIME, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, GetMonitorInfoW, HBITMAP, HDC, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MONITORINFO,
+    MonitorFromPoint, ScreenToClient, SelectObject,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes, INFINITE, WaitForSingleObject};
+use windows::Win32::UI::Controls::{
+    ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW,
+    TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+};
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE};
+use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, PWSTR, w};
+
+const TIMER_MEASURE: usize = 1;
+const TIMER_WARMUP: usize = 2;
+const TIMER_FINISH: usize = 3;
+
+const WM_TRAY: u32 = WM_APP + 1;
+const WM_OTHER_INSTANCE: u32 = WM_APP + 2;
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+const MENU_TOGGLE: usize = 1;
+const MENU_ON_TOP: usize = 2;
+const MENU_RESET: usize = 3;
+const MENU_QUIT: usize = 4;
+
+const MINIMUM_SIZE: (f32, f32) = (270.0, 145.0);
+const MAXIMUM_SIZE: (f32, f32) = (1000.0, 600.0);
+
+const TITLE: &str = "MiniDébit";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Ce que le lancement demande au widget.
+pub struct Options {
+    pub settings: Settings,
+    /// Fichier où mémoriser les réglages ; absent en diagnostic, qui n'écrit jamais rien.
+    pub settings_path: Option<PathBuf>,
+    pub diagnostic: bool,
+    pub capture: Option<PathBuf>,
+    pub capture_hover: Option<PathBuf>,
+    pub report: Option<PathBuf>,
+    /// Rapport d'un contrôle interne du câblage souris / clavier / accrochage.
+    pub self_check: Option<PathBuf>,
+    pub demo_chart: bool,
+    pub long_benchmark: bool,
+    /// Événement signalé par un second lancement, pour réafficher ce widget.
+    pub activation: Option<HANDLE>,
+}
+
+/// Suite à donner à un message, une fois l'état de l'application relâché : ces appels
+/// font rappeler la procédure de fenêtre par Windows.
+enum Action {
+    None,
+    Hide,
+    Show,
+    Close,
+    Settings,
+    Drag(POINT),
+    BeginResize,
+    EndResize,
+    Resize(i32, i32),
+    Topmost(bool),
+    Warn(String),
+}
+
+/// Image de la fenêtre : section DIB 32 bits dans un contexte mémoire.
+struct Surface {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    pixels: *mut u8,
+    width: i32,
+    height: i32,
+}
+
+impl Surface {
+    fn new(width: i32, height: i32) -> Option<Surface> {
+        let header = BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height, // Hauteur négative : première ligne en haut.
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let info = BITMAPINFO { bmiHeader: header, ..Default::default() };
+        unsafe {
+            let dc = CreateCompatibleDC(None);
+            let mut pixels = std::ptr::null_mut();
+            let Ok(bitmap) = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut pixels, None, 0) else {
+                let _ = DeleteDC(dc);
+                return None;
+            };
+            let previous = SelectObject(dc, bitmap.into());
+            Some(Surface { dc, bitmap, previous, pixels: pixels as *mut u8, width, height })
+        }
+    }
+
+    fn bytes(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.pixels, self.width as usize * self.height as usize * 4) }
+    }
+}
+
+impl Drop for Surface {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+struct App {
+    hwnd: HWND,
+    settings: Settings,
+    settings_path: Option<PathBuf>,
+    options: Diagnostic,
+    monitor: NetworkMonitor,
+    smoother: RateSmoother,
+    displayed_adapter: String,
+    history: VecDeque<Sample>,
+    current: Sample,
+    scale: f64,
+    peak: TrafficPeak,
+    average: TrafficAverage,
+    fonts: Fonts,
+    surface: Option<Surface>,
+    hover: i32,
+    pointer_inside: bool,
+    tracking_leave: bool,
+    preview_header: Option<bool>,
+    resizing: Option<(POINT, (i32, i32))>,
+    drag: WindowDrag,
+    tick_count: u32,
+    sample_count: u64,
+    icon: HICON,
+    tray: bool,
+    tooltip: HWND,
+    tooltip_text: String,
+    cpu_baseline: f64,
+    watch: Instant,
+    exit_code: i32,
+}
+
+struct Diagnostic {
+    enabled: bool,
+    capture: Option<PathBuf>,
+    capture_hover: Option<PathBuf>,
+    report: Option<PathBuf>,
+    self_check: Option<PathBuf>,
+    demo_chart: bool,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Accès à l'état, refusé (None) si un appel est déjà en cours plus haut dans la pile.
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| cell.try_borrow_mut().ok().and_then(|mut guard| guard.as_mut().map(f)))
+}
+
+fn cursor_position() -> POINT {
+    let mut point = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut point);
+    }
+    point
+}
+
+fn window_bounds(hwnd: HWND) -> Bounds {
+    let mut rect = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut rect);
+    }
+    Bounds { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom }
+}
+
+/// Zone utilisable (hors barre des tâches) de l'écran sous un point, ou de l'écran principal.
+fn working_area(point: Option<POINT>) -> Bounds {
+    let monitor = match point {
+        Some(point) => unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) },
+        None => unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) },
+    };
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe {
+        let _ = GetMonitorInfoW(monitor, &mut info);
+    }
+    Bounds { left: info.rcWork.left, top: info.rcWork.top, right: info.rcWork.right, bottom: info.rcWork.bottom }
+}
+
+fn dpi_scale(hwnd: HWND) -> f32 {
+    let dpi = unsafe { GetDpiForWindow(hwnd) };
+    if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 }
+}
+
+fn filetime_seconds(time: FILETIME) -> f64 {
+    ((time.dwHighDateTime as u64) << 32 | time.dwLowDateTime as u64) as f64 / 1e7
+}
+
+/// Temps processeur consommé par le processus, en secondes.
+fn process_cpu_seconds() -> f64 {
+    let (mut creation, mut exit, mut kernel, mut user) = Default::default();
+    unsafe {
+        let _ = GetProcessTimes(GetCurrentProcess(), &mut creation, &mut exit, &mut kernel, &mut user);
+    }
+    filetime_seconds(kernel) + filetime_seconds(user)
+}
+
+fn unix_now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
+impl App {
+    fn scale_factor(&self) -> f32 {
+        dpi_scale(self.hwnd)
+    }
+
+    fn client_size(&self) -> (i32, i32) {
+        let bounds = window_bounds(self.hwnd);
+        (bounds.width(), bounds.height())
+    }
+
+    fn visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.hwnd).as_bool() }
+    }
+
+    fn header_visible(&self) -> bool {
+        self.preview_header.unwrap_or(self.pointer_inside || self.resizing.is_some())
+    }
+
+    /// Borne mémoire : les mesures peuvent être plus denses que l'intervalle actuel.
+    fn maximum_samples(&self) -> usize {
+        self.settings.history_seconds as usize * 4 + 2
+    }
+
+    fn tick(&mut self) {
+        self.current = self.monitor.poll(&self.settings.adapter_id);
+        if self.displayed_adapter != self.monitor.active_adapter_key {
+            self.smoother.reset();
+            self.displayed_adapter = self.monitor.active_adapter_key.clone();
+        }
+        self.smoother.update(&self.current, self.settings.rates.smoothing_level, !self.displayed_adapter.is_empty());
+        self.sample_count += 1;
+        self.history.push_back(self.current);
+        self.trim_history();
+        self.update_statistics();
+        self.tick_count += 1;
+        // Filet de sécurité : une sortie de la souris non signalée ne laisse pas le bandeau affiché.
+        if self.pointer_inside && self.resizing.is_none() && !self.pointer_over_window() {
+            self.pointer_inside = false;
+            self.hover = -1;
+            self.tracking_leave = false;
+        }
+        if self.tick_count % 2 == 0 {
+            self.update_tray_tip();
+            self.refresh_tooltip();
+        }
+        if self.visible() {
+            self.render();
+        }
+    }
+
+    fn trim_history(&mut self) {
+        let (limit, period) = (self.maximum_samples(), self.settings.history_seconds as f64);
+        while self.history.front().is_some_and(|oldest| self.history.len() > limit || self.current.time - oldest.time > period) {
+            self.history.pop_front();
+        }
+    }
+
+    fn update_statistics(&mut self) {
+        let period = self.settings.history_seconds;
+        self.peak = TrafficPeak::in_window(&self.history, self.current.time, period);
+        self.average = TrafficAverage::in_window(&self.history, self.current.time, period);
+        self.scale = if self.settings.fixed_scale_mbps > 0.0 {
+            self.settings.fixed_scale_mbps * 125_000.0
+        } else {
+            units::nice_ceiling(self.peak.rate.max(1000.0) * 1.12)
+        };
+    }
+
+    fn reset_measurements(&mut self) {
+        self.monitor.reset();
+        self.smoother.reset();
+        self.history.clear();
+        self.current = Sample::default();
+        self.tick();
+    }
+
+    /// Données d'exemple pour les captures de documentation, identiques à celles de la version C#.
+    fn seed_preview(&mut self) {
+        self.history.clear();
+        let now = unix_now();
+        let step = self.settings.history_seconds as f64 / 120.0;
+        for i in 0..=120 {
+            let x = i as f64;
+            let down = if i < 96 { 800.0 } else { 5800.0 + (x * 1.7).sin().powi(12) * 52_000.0 };
+            let mut up = if i < 96 { 400.0 } else { 14_000.0 + (x * 0.8).sin().powi(16) * 88_000.0 };
+            if i >= 117 {
+                up = [42_000.0, 165_000.0, 285_000.0, 411_700.0][i - 117];
+            }
+            self.history.push_back(Sample { time: now + (x - 120.0) * step, down, up, elapsed: step, ..Sample::default() });
+        }
+        self.current = *self.history.back().unwrap();
+        self.smoother.reset();
+        self.smoother.update(&self.current, self.settings.rates.smoothing_level, true);
+        self.peak = TrafficPeak::in_window(&self.history, now, self.settings.history_seconds);
+        self.average = TrafficAverage::in_window(&self.history, now, self.settings.history_seconds);
+        self.scale = 500_000.0;
+    }
+
+    /// Redessine la fenêtre entière et la remet à Windows avec son opacité.
+    fn render(&mut self) {
+        let (width, height) = self.client_size();
+        if width <= 0 || height <= 0 {
+            return;
+        }
+        if self.surface.as_ref().is_none_or(|s| s.width != width || s.height != height) {
+            self.surface = Surface::new(width, height);
+        }
+        let scale = self.scale_factor();
+        let header = self.header_visible();
+        let Some(surface) = self.surface.as_mut() else { return };
+        {
+            let Some(bitmap) = (unsafe { gdip::Bitmap::over_pixels(width, height, surface.pixels) }) else { return };
+            let Some(graphics) = gdip::Graphics::on(&bitmap) else { return };
+            graphics.scale(scale);
+            let scene = Scene {
+                settings: &self.settings,
+                samples: self.history.make_contiguous(),
+                current: self.current,
+                displayed_down: self.smoother.down,
+                displayed_up: self.smoother.up,
+                scale: self.scale,
+                peak: self.peak,
+                average: self.average,
+                header,
+                hover: self.hover,
+                caption: &self.monitor.status,
+                width: width as f32 / scale,
+                height: height as f32 / scale,
+            };
+            render::paint(&graphics, &self.fonts, &scene);
+        }
+        render::round_corners(surface.bytes(), width as usize, height as usize, render::CORNER_RADIUS * scale);
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: (self.settings.opacity_percent as f32 * 2.55).round() as u8,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let size = SIZE { cx: width, cy: height };
+        let origin = POINT::default();
+        unsafe {
+            let _ = UpdateLayeredWindow(self.hwnd, None, None, Some(&size), Some(surface.dc), Some(&origin), COLORREF(0), Some(&blend), ULW_ALPHA);
+        }
+    }
+
+    fn save_png(&mut self, path: &Path) -> bool {
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        let Some(surface) = self.surface.as_ref() else { return false };
+        unsafe { gdip::Bitmap::over_pixels(surface.width, surface.height, surface.pixels) }.is_some_and(|bitmap| bitmap.save_png(path))
+    }
+
+    /// Capture du widget tel qu'il s'affiche, avec ou sans le bandeau du survol.
+    fn capture_preview(&mut self, path: &Path, hovered: bool) -> bool {
+        self.preview_header = Some(hovered);
+        self.render();
+        let saved = self.save_png(path);
+        self.preview_header = None;
+        self.render();
+        saved
+    }
+
+    fn button_at(&self, x: i32, y: i32) -> i32 {
+        if !self.header_visible() {
+            return -1;
+        }
+        let scale = self.scale_factor();
+        let (x, y) = (x as f32 / scale, y as f32 / scale);
+        if !(6.0..=30.0).contains(&y) {
+            return -1;
+        }
+        let logical_width = self.client_size().0 as f32 / scale;
+        (0..3).find(|&i| (0.0..=24.0).contains(&(x - (logical_width - 81.0 + i as f32 * 26.0)))).unwrap_or(-1)
+    }
+
+    fn in_resize_corner(&self, x: i32, y: i32) -> bool {
+        let (width, height) = self.client_size();
+        let grip = 15.0 * self.scale_factor();
+        x as f32 > width as f32 - grip && y as f32 > height as f32 - grip
+    }
+
+    fn pointer_over_window(&self) -> bool {
+        let point = cursor_position();
+        let bounds = window_bounds(self.hwnd);
+        self.visible() && point.x >= bounds.left && point.x < bounds.right && point.y >= bounds.top && point.y < bounds.bottom
+    }
+
+    fn mouse_move(&mut self, x: i32, y: i32) -> Action {
+        let mut redraw = false;
+        if !self.pointer_inside {
+            self.pointer_inside = true;
+            redraw = true;
+        }
+        if !self.tracking_leave {
+            let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: self.hwnd, dwHoverTime: 0 };
+            self.tracking_leave = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+        }
+        if let Some((origin, (width, height))) = self.resizing {
+            let (position, scale) = (cursor_position(), self.scale_factor());
+            let clamp = |value: i32, low: f32, high: f32| value.clamp((low * scale).round() as i32, (high * scale).round() as i32);
+            return Action::Resize(
+                clamp(width + position.x - origin.x, MINIMUM_SIZE.0, MAXIMUM_SIZE.0),
+                clamp(height + position.y - origin.y, MINIMUM_SIZE.1, MAXIMUM_SIZE.1),
+            );
+        }
+        let next = self.button_at(x, y);
+        if next != self.hover {
+            self.hover = next;
+            redraw = true;
+        }
+        if redraw {
+            self.render();
+        }
+        Action::None
+    }
+
+    fn mouse_leave(&mut self) {
+        self.tracking_leave = false;
+        if self.resizing.is_some() {
+            return;
+        }
+        self.pointer_inside = false;
+        self.hover = -1;
+        self.refresh_tooltip();
+        self.render();
+    }
+
+    fn mouse_down(&mut self, x: i32, y: i32, double_click: bool) -> Action {
+        match self.button_at(x, y) {
+            0 => Action::Settings,
+            1 => Action::Hide,
+            2 => Action::Close,
+            _ if double_click => Action::Settings,
+            _ if self.in_resize_corner(x, y) => {
+                self.resizing = Some((cursor_position(), self.client_size()));
+                Action::BeginResize
+            }
+            _ => {
+                let pointer = cursor_position();
+                self.drag.begin((pointer.x, pointer.y), window_bounds(self.hwnd));
+                Action::Drag(pointer)
+            }
+        }
+    }
+
+    /// Pendant le déplacement : garde le widget dans la zone utilisable et l'accroche aux bords.
+    fn moving(&mut self, proposed: &mut RECT) -> bool {
+        if !self.settings.snap_to_edges {
+            return false;
+        }
+        // La zone est celle de l'écran sous le pointeur : passer sur un autre écran reste possible.
+        let pointer = cursor_position();
+        let area = working_area(Some(pointer));
+        let bounds = self.drag.bounds_at(
+            (pointer.x, pointer.y),
+            Bounds { left: proposed.left, top: proposed.top, right: proposed.right, bottom: proposed.bottom },
+        );
+        let snapped = placement::snap(bounds, area, (8.0 * self.scale_factor()).round() as i32);
+        *proposed = RECT { left: snapped.left, top: snapped.top, right: snapped.right, bottom: snapped.bottom };
+        true
+    }
+
+    fn visibility_changed(&mut self) {
+        self.pointer_inside = self.pointer_over_window();
+        self.hover = -1;
+    }
+
+    /// Après un déplacement, un redimensionnement ou un menu, Windows peut avoir cessé de
+    /// signaler la sortie de la souris : l'état du survol est relu sur la position réelle.
+    fn refresh_pointer(&mut self) {
+        self.tracking_leave = false;
+        let inside = self.pointer_over_window();
+        if inside != self.pointer_inside || (!inside && self.hover != -1) {
+            self.pointer_inside = inside;
+            self.hover = -1;
+            self.render();
+        }
+    }
+
+    /// Mémorise position, taille et réglages ; renvoie le message d'erreur éventuel.
+    fn save_settings(&mut self) -> Option<String> {
+        let path = self.settings_path.clone()?;
+        let (bounds, scale) = (window_bounds(self.hwnd), self.scale_factor());
+        self.settings.x = Some(bounds.left);
+        self.settings.y = Some(bounds.top);
+        self.settings.width = (bounds.width() as f32 / scale).round() as i32;
+        self.settings.height = (bounds.height() as f32 / scale).round() as i32;
+        self.settings.save(&path).err().map(|error| format!("Impossible d’enregistrer les paramètres :\n{error}"))
+    }
+
+    fn tray_data(&self) -> NOTIFYICONDATAW {
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: self.hwnd,
+            uID: 1,
+            uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            uCallbackMessage: WM_TRAY,
+            hIcon: self.icon,
+            ..Default::default()
+        };
+        let tip = if self.sample_count == 0 {
+            TITLE.to_string()
+        } else {
+            let bits = self.settings.bits;
+            format!("{TITLE} · ↓ {} · ↑ {}", units::rate(self.current.down, bits), units::rate(self.current.up, bits))
+        };
+        for (slot, unit) in data.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {
+            *slot = unit;
+        }
+        data
+    }
+
+    fn add_tray_icon(&mut self) {
+        if self.options.enabled {
+            return;
+        }
+        self.tray = unsafe { Shell_NotifyIconW(NIM_ADD, &self.tray_data()) }.as_bool();
+    }
+
+    fn update_tray_tip(&mut self) {
+        if self.tray {
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &self.tray_data());
+            }
+        }
+    }
+
+    fn remove_tray_icon(&mut self) {
+        if std::mem::take(&mut self.tray) {
+            unsafe {
+                let _ = Shell_NotifyIconW(NIM_DELETE, &self.tray_data());
+            }
+        }
+    }
+
+    fn tooltip_info(&self, text: &mut Vec<u16>) -> TTTOOLINFOW {
+        TTTOOLINFOW {
+            cbSize: size_of::<TTTOOLINFOW>() as u32,
+            uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+            hwnd: self.hwnd,
+            uId: self.hwnd.0 as usize,
+            lpszText: PWSTR(text.as_mut_ptr()),
+            ..Default::default()
+        }
+    }
+
+    /// Infobulle : carte, volumes de la session, moyennes, échelle et période.
+    fn refresh_tooltip(&mut self) {
+        if self.tooltip.is_invalid() {
+            return;
+        }
+        let bits = self.settings.bits;
+        let average = if self.settings.graph.show_average && self.average.seconds > 0.0 {
+            format!(
+                "Moyenne totale : {}\nMoyennes : ↓ {} · ↑ {}\n",
+                units::rate(self.average.down + self.average.up, bits),
+                units::rate(self.average.down, bits),
+                units::rate(self.average.up, bits)
+            )
+        } else {
+            String::new()
+        };
+        let text = format!(
+            "{}\nSession : ↓ {}   ↑ {}\n{average}Échelle : {} • Période : {}\nGlisser pour déplacer • coin inférieur droit pour redimensionner",
+            self.monitor.status,
+            units::volume(self.monitor.total_down()),
+            units::volume(self.monitor.total_up()),
+            units::rate(self.scale, bits),
+            units::duration(self.settings.history_seconds),
+        );
+        if text == self.tooltip_text {
+            return;
+        }
+        let mut buffer = wide(&text);
+        let info = self.tooltip_info(&mut buffer);
+        unsafe { SendMessageW(self.tooltip, TTM_UPDATETIPTEXTW, None, Some(LPARAM(&info as *const _ as isize))) };
+        self.tooltip_text = text;
+    }
+
+    fn create_tooltip(&mut self, instance: HINSTANCE) {
+        let style = WINDOW_STYLE(WS_POPUP.0 | TTS_NOPREFIX | TTS_ALWAYSTIP);
+        let created = unsafe {
+            CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, PCWSTR::null(), style, 0, 0, 0, 0, Some(self.hwnd), None, Some(instance), None)
+        };
+        let Ok(tooltip) = created else { return };
+        self.tooltip = tooltip;
+        let mut buffer = wide("Glisser pour déplacer • coin inférieur droit pour redimensionner");
+        let info = self.tooltip_info(&mut buffer);
+        unsafe {
+            // Une largeur maximale autorise les infobulles sur plusieurs lignes.
+            SendMessageW(tooltip, TTM_SETMAXTIPWIDTH, None, Some(LPARAM(480)));
+            SendMessageW(tooltip, TTM_ADDTOOLW, None, Some(LPARAM(&info as *const _ as isize)));
+        }
+    }
+
+    fn write_report(&self, path: &Path) -> bool {
+        let mut memory = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+        unsafe {
+            let _ = GetProcessMemoryInfo(GetCurrentProcess(), &mut memory as *mut _ as *mut PROCESS_MEMORY_COUNTERS, memory.cb);
+        }
+        let observed = self.watch.elapsed().as_secs_f64();
+        let report = serde_json::json!({
+            "Version": VERSION,
+            "Adapter": self.monitor.status,
+            "SampleCount": self.sample_count,
+            "TotalDown": self.monitor.total_down(),
+            "TotalUp": self.monitor.total_up(),
+            "DpiScale": self.scale_factor(),
+            "WorkingSetMiB": memory.WorkingSetSize as f64 / 1_048_576.0,
+            "PrivateMiB": memory.PrivateUsage as f64 / 1_048_576.0,
+            "CpuPercentOneCore": (process_cpu_seconds() - self.cpu_baseline) / observed.max(0.001) * 100.0,
+            "ObservationSecondsAfterWarmup": observed,
+        });
+        if let Some(folder) = path.parent() {
+            let _ = std::fs::create_dir_all(folder);
+        }
+        serde_json::to_string_pretty(&report).is_ok_and(|json| std::fs::write(path, json).is_ok())
+    }
+
+    /// Fin du diagnostic : captures, rapport, puis fermeture.
+    fn finish_diagnostic(&mut self) {
+        let mut succeeded = true;
+        if self.options.demo_chart {
+            self.seed_preview();
+        }
+        if let Some(path) = self.options.capture.clone() {
+            succeeded &= self.capture_preview(&path, false);
+        }
+        if let Some(path) = self.options.capture_hover.clone() {
+            succeeded &= self.capture_preview(&path, true);
+        }
+        if let Some(path) = self.options.report.clone() {
+            succeeded &= self.write_report(&path);
+        }
+        if !succeeded {
+            self.exit_code = 1;
+        }
+    }
+}
+
+fn low_word(value: isize) -> i32 {
+    (value & 0xFFFF) as i16 as i32
+}
+
+fn high_word(value: isize) -> i32 {
+    ((value >> 16) & 0xFFFF) as i16 as i32
+}
+
+fn message_box(hwnd: HWND, text: &str, style: MESSAGEBOX_STYLE) {
+    let (text, title) = (wide(text), wide(TITLE));
+    unsafe { MessageBoxW(Some(hwnd), PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), style) };
+}
+
+fn show_menu(hwnd: HWND, at: POINT) {
+    let Some((visible, on_top)) = with_app(|app| (app.visible(), app.settings.always_on_top)) else { return };
+    let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return };
+    let add = |flags: MENU_ITEM_FLAGS, id: usize, text: &str| {
+        let text = wide(text);
+        unsafe {
+            let _ = AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr()));
+        }
+    };
+    add(MF_STRING | MF_GRAYED, 0, &format!("{TITLE} {VERSION} (Rust)"));
+    add(MF_SEPARATOR, 0, "");
+    add(MF_STRING, MENU_TOGGLE, if visible { "Masquer" } else { "Afficher" });
+    add(MF_STRING | MF_GRAYED, 0, "Paramètres… (à venir)");
+    add(MF_STRING | MF_GRAYED, 0, "Consommation… (à venir)");
+    add(MF_STRING | if on_top { MF_CHECKED } else { MF_UNCHECKED }, MENU_ON_TOP, "Toujours au premier plan");
+    add(MF_STRING, MENU_RESET, "Remettre les compteurs à zéro");
+    add(MF_STRING | MF_GRAYED, 0, "Exporter le graphique en CSV… (à venir)");
+    add(MF_SEPARATOR, 0, "");
+    add(MF_STRING, MENU_QUIT, "Quitter");
+    let command = unsafe {
+        // Sans fenêtre au premier plan, le menu d'une icône de notification ne se referme pas.
+        let _ = SetForegroundWindow(hwnd);
+        let command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, at.x, at.y, None, hwnd, None).0 as usize;
+        let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+        command
+    };
+    with_app(App::refresh_pointer);
+    let action = match command {
+        MENU_TOGGLE => {
+            if visible {
+                Action::Hide
+            } else {
+                Action::Show
+            }
+        }
+        MENU_ON_TOP => with_app(|app| {
+            app.settings.always_on_top = !app.settings.always_on_top;
+            Action::Topmost(app.settings.always_on_top)
+        })
+        .unwrap_or(Action::None),
+        MENU_RESET => {
+            with_app(App::reset_measurements);
+            Action::None
+        }
+        MENU_QUIT => Action::Close,
+        _ => Action::None,
+    };
+    perform(hwnd, action);
+}
+
+/// Exécute la suite d'un message, hors de tout accès à l'état de l'application.
+fn perform(hwnd: HWND, action: Action) {
+    match action {
+        Action::None => {}
+        Action::Hide => unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+            with_app(App::visibility_changed);
+        },
+        Action::Show => unsafe {
+            // L'image n'est pas tenue à jour pendant que le widget est masqué.
+            with_app(App::render);
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            let _ = SetForegroundWindow(hwnd);
+            with_app(|app| {
+                app.visibility_changed();
+                app.render();
+            });
+        },
+        Action::Close => unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        Action::Settings => {
+            let path = crate::settings::settings_path();
+            message_box(
+                hwnd,
+                &format!(
+                    "La fenêtre des paramètres n’existe pas encore dans cette version Rust ({VERSION}).\n\n\
+                     En attendant, les réglages se modifient dans ce fichier, MiniDébit fermé :\n{}",
+                    path.display()
+                ),
+                MB_OK | MB_ICONINFORMATION,
+            );
+        }
+        Action::Drag(pointer) => unsafe {
+            // Windows prend en charge le déplacement, comme pour une barre de titre.
+            let _ = ReleaseCapture();
+            let position = (pointer.x as u16 as u32 | (pointer.y as u16 as u32) << 16) as isize;
+            SendMessageW(hwnd, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(position)));
+            with_app(|app| {
+                app.drag.end();
+                app.refresh_pointer();
+            });
+        },
+        Action::BeginResize => unsafe {
+            SetCapture(hwnd);
+        },
+        Action::EndResize => unsafe {
+            let _ = ReleaseCapture();
+        },
+        Action::Resize(width, height) => unsafe {
+            let _ = SetWindowPos(hwnd, None, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        },
+        Action::Topmost(on_top) => unsafe {
+            let after = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+            let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if let Some(Some(error)) = with_app(App::save_settings) {
+                message_box(hwnd, &error, MB_OK | MB_ICONWARNING);
+            }
+        },
+        Action::Warn(text) => message_box(hwnd, &text, MB_OK | MB_ICONWARNING),
+    }
+}
+
+/// Contrôle interne, en diagnostic : envoie à la fenêtre les messages qu'émettraient la souris
+/// et le clavier, puis vérifie l'état obtenu. Il vérifie le câblage, pas un geste réel.
+fn self_check(hwnd: HWND, path: &Path) -> bool {
+    let send = |message: u32, wparam: usize, lparam: isize| unsafe { SendMessageW(hwnd, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))).0 };
+    let pack = |x: i32, y: i32| ((y as u16 as u32) << 16 | x as u16 as u32) as isize;
+    let state = || with_app(|app| (app.header_visible(), app.hover, app.visible())).unwrap_or((false, -9, false));
+    let Some(((width, height), scale)) = with_app(|app| (app.client_size(), app.scale_factor())) else { return false };
+    let button = |index: i32| pack(width - ((81 - index * 26 - 12) as f32 * scale) as i32, (18.0 * scale) as i32);
+
+    let header_hidden_before = !state().0;
+    send(WM_MOUSEMOVE, 0, pack(width / 3, height / 2));
+    let header_on_hover = state() == (true, -1, true);
+    send(WM_MOUSEMOVE, 0, button(0));
+    let settings_button = state().1 == 0;
+    send(WM_MOUSEMOVE, 0, button(1));
+    let hide_button = state().1 == 1;
+    send(WM_MOUSEMOVE, 0, button(2));
+    let quit_button = state().1 == 2;
+    send(WM_MOUSELEAVE, 0, 0);
+    let header_hidden_after = state() == (false, -1, true);
+
+    // Accrochage : la zone est celle de l'écran sous le pointeur, comme pendant un vrai déplacement.
+    let area = working_area(Some(cursor_position()));
+    let distance = (8.0 * scale).round() as i32;
+    let moved = |left: i32, top: i32| {
+        let mut rect = RECT { left, top, right: left + width, bottom: top + height };
+        let handled = send(WM_MOVING, 0, &mut rect as *mut RECT as isize) == 1;
+        (handled, rect.left, rect.top)
+    };
+    let middle = area.top + (area.bottom - area.top - height) / 2;
+    let snap_left = moved(area.left + distance - 1, middle) == (true, area.left, middle);
+    let snap_right = moved(area.right - width - distance + 1, middle) == (true, area.right - width, middle);
+    let snap_top = moved(area.left + 300, area.top + 2) == (true, area.left + 300, area.top);
+    let snap_bottom = moved(area.left + 300, area.bottom - height - 2) == (true, area.left + 300, area.bottom - height);
+    let free = moved(area.left + 300, middle) == (true, area.left + 300, middle);
+    let kept_inside = moved(area.left - 500, area.bottom + 500) == (true, area.left, area.bottom - height);
+
+    send(WM_KEYDOWN, VK_ESCAPE.0 as usize, 0);
+    let escape_hides = !state().2;
+
+    let checks = [
+        ("HeaderHiddenWithoutPointer", header_hidden_before),
+        ("HeaderShownOnHover", header_on_hover),
+        ("SettingsButtonHover", settings_button),
+        ("HideButtonHover", hide_button),
+        ("QuitButtonHover", quit_button),
+        ("HeaderHiddenAfterLeave", header_hidden_after),
+        ("SnapLeft", snap_left),
+        ("SnapRight", snap_right),
+        ("SnapTop", snap_top),
+        ("SnapBottom", snap_bottom),
+        ("FreeAwayFromEdges", free),
+        ("KeptInsideWorkingArea", kept_inside),
+        ("EscapeHides", escape_hides),
+    ];
+    let passed = checks.iter().all(|(_, ok)| *ok);
+    let report: serde_json::Map<String, serde_json::Value> =
+        checks.iter().map(|(name, ok)| (name.to_string(), serde_json::Value::Bool(*ok))).chain([("AllPassed".to_string(), passed.into())]).collect();
+    if let Some(folder) = path.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    serde_json::to_string_pretty(&report).is_ok_and(|json| std::fs::write(path, json).is_ok()) && passed
+}
+
+fn taskbar_created() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) })
+}
+
+extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let (x, y) = (low_word(lparam.0), high_word(lparam.0));
+    let action = match message {
+        WM_TIMER => {
+            match wparam.0 {
+                TIMER_MEASURE => {
+                    with_app(App::tick);
+                }
+                TIMER_WARMUP => unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_WARMUP);
+                    with_app(|app| {
+                        app.cpu_baseline = process_cpu_seconds();
+                        app.watch = Instant::now();
+                    });
+                },
+                TIMER_FINISH => unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_FINISH);
+                    with_app(App::finish_diagnostic);
+                    if let Some(Some(path)) = with_app(|app| app.options.self_check.clone()) {
+                        if !self_check(hwnd, &path) {
+                            with_app(|app| app.exit_code = 1);
+                        }
+                    }
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                },
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_MOUSEMOVE => with_app(|app| app.mouse_move(x, y)),
+        WM_MOUSELEAVE => with_app(|app| {
+            app.mouse_leave();
+            Action::None
+        }),
+        WM_LBUTTONDOWN => with_app(|app| app.mouse_down(x, y, false)),
+        WM_LBUTTONDBLCLK => with_app(|app| app.mouse_down(x, y, true)),
+        WM_LBUTTONUP => with_app(|app| if app.resizing.is_some() { Action::EndResize } else { Action::None }),
+        WM_CAPTURECHANGED => with_app(|app| {
+            // Fin du redimensionnement, y compris s'il est interrompu par Windows.
+            if app.resizing.take().is_none() {
+                return Action::None;
+            }
+            app.pointer_inside = app.pointer_over_window();
+            app.tracking_leave = false;
+            app.render();
+            app.save_settings().map_or(Action::None, Action::Warn)
+        }),
+        WM_SETCURSOR if low_word(lparam.0) as u32 == HTCLIENT => {
+            let mut point = cursor_position();
+            let cursor = with_app(|app| {
+                unsafe {
+                    let _ = ScreenToClient(hwnd, &mut point);
+                }
+                if app.resizing.is_some() || app.in_resize_corner(point.x, point.y) {
+                    IDC_SIZENWSE
+                } else if app.button_at(point.x, point.y) >= 0 {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                }
+            });
+            if let Some(cursor) = cursor {
+                unsafe { SetCursor(LoadCursorW(None, cursor).ok()) };
+                return LRESULT(1);
+            }
+            None
+        }
+        WM_CONTEXTMENU => {
+            // Coordonnées (-1, -1) : menu demandé au clavier.
+            let at = if (x, y) == (-1, -1) { cursor_position() } else { POINT { x, y } };
+            show_menu(hwnd, at);
+            return LRESULT(0);
+        }
+        WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => Some(Action::Hide),
+        WM_MOVING => {
+            let handled = with_app(|app| app.moving(unsafe { &mut *(lparam.0 as *mut RECT) })).unwrap_or(false);
+            if handled {
+                return LRESULT(1);
+            }
+            None
+        }
+        WM_EXITSIZEMOVE => with_app(|app| {
+            app.drag.end();
+            app.save_settings().map_or(Action::None, Action::Warn)
+        }),
+        WM_SIZE => with_app(|app| {
+            app.render();
+            Action::None
+        }),
+        WM_DPICHANGED => {
+            // La taille logique est conservée ; Windows propose la nouvelle position.
+            let suggested = unsafe { *(lparam.0 as *const RECT) };
+            let scale = high_word(wparam.0 as isize) as f32 / 96.0;
+            if let Some((width, height)) = with_app(|app| (app.settings.width, app.settings.height)) {
+                unsafe {
+                    let (width, height) = ((width as f32 * scale).round() as i32, (height as f32 * scale).round() as i32);
+                    let _ = SetWindowPos(hwnd, None, suggested.left, suggested.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+            return LRESULT(0);
+        }
+        WM_TRAY => {
+            match lparam.0 as u32 {
+                WM_LBUTTONDBLCLK => perform(hwnd, Action::Show),
+                WM_RBUTTONUP => show_menu(hwnd, cursor_position()),
+                _ => {}
+            }
+            return LRESULT(0);
+        }
+        WM_OTHER_INSTANCE => Some(Action::Show),
+        WM_ENDSESSION => {
+            if wparam.0 != 0 {
+                with_app(App::save_settings);
+            }
+            return LRESULT(0);
+        }
+        WM_CLOSE => {
+            let error = with_app(|app| {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_MEASURE);
+                }
+                app.remove_tray_icon();
+                app.save_settings()
+            });
+            if let Some(Some(error)) = error {
+                message_box(hwnd, &error, MB_OK | MB_ICONWARNING);
+            }
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+            return LRESULT(0);
+        }
+        WM_DESTROY => {
+            let code = with_app(|app| {
+                app.remove_tray_icon();
+                app.exit_code
+            });
+            unsafe { PostQuitMessage(code.unwrap_or(0)) };
+            return LRESULT(0);
+        }
+        _ if message == taskbar_created() => {
+            // L'Explorateur a redémarré : l'icône de notification doit être recréée.
+            with_app(App::add_tray_icon);
+            return LRESULT(0);
+        }
+        _ => None,
+    };
+    match action {
+        Some(action) => {
+            perform(hwnd, action);
+            LRESULT(0)
+        }
+        None => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+/// Ouvre le widget et traite ses messages jusqu'à sa fermeture ; renvoie le code de sortie.
+pub fn run(options: Options) -> i32 {
+    let Options { mut settings, settings_path, diagnostic, capture, capture_hover, report, self_check, demo_chart, long_benchmark, activation } =
+        options;
+    settings.normalize();
+    unsafe {
+        let Ok(module) = GetModuleHandleW(None) else { return 1 };
+        let instance = HINSTANCE(module.0);
+        let controls = INITCOMMONCONTROLSEX { dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_WIN95_CLASSES };
+        let _ = InitCommonControlsEx(&controls);
+
+        // L'icône est la ressource n° 1 de l'exécutable (voir build.rs).
+        let load_icon = |size: i32| {
+            LoadImageW(Some(instance), PCWSTR(1 as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).map(|handle| HICON(handle.0)).unwrap_or_default()
+        };
+        let small_icon = load_icon(GetSystemMetrics(SM_CXSMICON));
+        let class_name = w!("MiniDebitRust.Widget");
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(window_procedure),
+            hInstance: instance,
+            hIcon: load_icon(GetSystemMetrics(SM_CXICON)),
+            hIconSm: small_icon,
+            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 {
+            return 1;
+        }
+
+        // Position mémorisée, ou coin inférieur droit de l'écran principal au premier lancement.
+        let saved = settings.x.zip(settings.y);
+        let anchor = saved.map(|(x, y)| POINT { x, y });
+        let start = anchor.unwrap_or_else(|| {
+            let area = working_area(None);
+            POINT { x: area.left, y: area.top }
+        });
+        let mut style = WS_EX_LAYERED | WS_EX_TOOLWINDOW;
+        if settings.always_on_top {
+            style |= WS_EX_TOPMOST;
+        }
+        let title = wide(TITLE);
+        let Ok(hwnd) =
+            CreateWindowExW(style, class_name, PCWSTR(title.as_ptr()), WS_POPUP, start.x, start.y, 1, 1, None, None, Some(instance), None)
+        else {
+            return 1;
+        };
+        // La taille mémorisée est en pixels logiques : l'échelle est celle de l'écran d'arrivée.
+        let scale = dpi_scale(hwnd);
+        let (width, height) = ((settings.width as f32 * scale).round() as i32, (settings.height as f32 * scale).round() as i32);
+        let wanted = match saved {
+            Some((x, y)) => Bounds::new(x, y, width, height),
+            None => {
+                let area = working_area(None);
+                Bounds::new(area.right - width - (24.0 * scale).round() as i32, area.bottom - height - (24.0 * scale).round() as i32, width, height)
+            }
+        };
+        let placed = placement::clamp_into(wanted, working_area(Some(POINT { x: wanted.left, y: wanted.top })));
+        let _ = SetWindowPos(hwnd, None, placed.left, placed.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+
+        let mut app = App {
+            hwnd,
+            fonts: Fonts::new(&settings),
+            settings,
+            settings_path,
+            options: Diagnostic { enabled: diagnostic, capture, capture_hover, report: report.clone(), self_check, demo_chart },
+            monitor: NetworkMonitor::default(),
+            smoother: RateSmoother::default(),
+            displayed_adapter: String::new(),
+            history: VecDeque::new(),
+            current: Sample::default(),
+            scale: 125_000.0,
+            peak: TrafficPeak::default(),
+            average: TrafficAverage::default(),
+            surface: None,
+            hover: -1,
+            pointer_inside: false,
+            tracking_leave: false,
+            preview_header: None,
+            resizing: None,
+            drag: WindowDrag::default(),
+            tick_count: 0,
+            sample_count: 0,
+            icon: small_icon,
+            tray: false,
+            tooltip: HWND::default(),
+            tooltip_text: String::new(),
+            cpu_baseline: process_cpu_seconds(),
+            watch: Instant::now(),
+            exit_code: 0,
+        };
+        app.create_tooltip(instance);
+        app.add_tray_icon();
+        app.tick();
+        app.render();
+        let (interval, hidden) = (app.settings.interval_ms as u32, app.settings.start_hidden && !diagnostic);
+        APP.with(|cell| *cell.borrow_mut() = Some(app));
+
+        SetTimer(Some(hwnd), TIMER_MEASURE, interval, None);
+        if diagnostic {
+            // Deux secondes de démarrage, puis la mesure du coût ; durées de la version C#.
+            let duration = if long_benchmark { 72_000 } else if report.is_some() { 32_000 } else { 8_000 };
+            SetTimer(Some(hwnd), TIMER_WARMUP, 2_000, None);
+            SetTimer(Some(hwnd), TIMER_FINISH, duration, None);
+        }
+        if !hidden {
+            // Un diagnostic ne prend jamais le focus de l'utilisateur.
+            let _ = ShowWindow(hwnd, if diagnostic { SW_SHOWNOACTIVATE } else { SW_SHOW });
+        }
+
+        if let Some(event) = activation {
+            // Un second lancement signale cet événement : le widget se réaffiche.
+            let (event, window) = (event.0 as usize, hwnd.0 as usize);
+            std::thread::spawn(move || {
+                while WaitForSingleObject(HANDLE(event as *mut _), INFINITE) == WAIT_OBJECT_0 {
+                    let _ = PostMessageW(Some(HWND(window as *mut _)), WM_OTHER_INSTANCE, WPARAM(0), LPARAM(0));
+                }
+            });
+        }
+
+        let mut message = MSG::default();
+        while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+        // L'état (polices, image) est libéré avant l'arrêt de GDI+ par l'appelant.
+        APP.with(|cell| cell.borrow_mut().take());
+        message.wParam.0 as i32
+    }
+}

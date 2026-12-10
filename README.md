@@ -12,7 +12,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
 </p>
 
-<p><a href="#demarrage">Démarrer</a> · <a href="#utilisation">Utiliser</a> · <a href="#reglages">Personnaliser</a> · <a href="#historique">Historique</a> · <a href="#consommation">Consommation</a> · <a href="#developpement">Compiler</a></p>
+<p><a href="#demarrage">Démarrer</a> · <a href="#utilisation">Utiliser</a> · <a href="#reglages">Personnaliser</a> · <a href="#historique">Historique</a> · <a href="#consommation">Consommation</a> · <a href="#developpement">Compiler</a> · <a href="#rust">Version Rust</a></p>
 
 </div>
 
@@ -27,6 +27,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 - [Historique SQLite](#historique)
 - [Consommation](#consommation)
 - [Compiler et vérifier](#developpement)
+- [Version Rust (en cours)](#rust)
 
 <a id="fonctionnalites"></a>
 
@@ -263,3 +264,43 @@ Ajouter `--compact` à un diagnostic pour capturer le widget ou l’onglet Débi
 Ajouter `--capture-hover chemin.png` au diagnostic pour capturer aussi le bandeau affiché au survol, sur le même relevé de trafic.
 
 Les compteurs sont lus avec l’API Windows exposée par [.NET NetworkInterface.GetIPStatistics](https://learn.microsoft.com/en-us/dotnet/api/system.net.networkinformation.networkinterface.getipstatistics). Le temps entre relevés est mesuré par une horloge monotone ; l’ajout, le retrait ou la remise à zéro des compteurs d’une carte ne produit pas de pic artificiel.
+
+<a id="rust"></a>
+
+## 🦀 Version Rust (en cours)
+
+Une réécriture de MiniDébit en Rust est en cours dans le dossier `rust\`. La version C# décrite dans ce guide reste la version livrée : la version Rust vit à côté d’elle, sans la remplacer, tant qu’elle n’en a pas repris toutes les fonctions.
+
+![Widget de la version Rust](docs/widget-rust.png)
+
+La capture utilise des données de démonstration.
+
+La version Rust s’appuie directement sur l’API Windows (crate [`windows`](https://crates.io/crates/windows)) et dessine avec GDI+, sans bibliothèque d’interface intermédiaire. La mise en page est celle de la version C# ; les angles de la fenêtre sont lissés.
+
+| | Version C# 1.2.8 | Version Rust 2.0.0-alpha.1 |
+|---|---|---|
+| Exécutable | `dist\MiniDebit.exe`, environ 52 Mo | `rust\dist\MiniDebitRust.exe`, environ 0,5 Mo |
+| Mémoire privée | environ 21 Mio | environ 3,5 Mio |
+| Mémoire de travail | environ 78 Mio | environ 20 Mio |
+| Processeur | environ 1,4 % d’un cœur | environ 0,2 % d’un cœur |
+
+Ces valeurs viennent du diagnostic de 32 secondes (`--smoke-report`) lancé sur le même PC, avec le profil livré et une mesure par seconde ; la version C# y recherche en plus l’IPv4 publique. Elles varient selon l’ordinateur et le trafic : sur six essais de la version Rust, le processeur est resté entre 0 et 0,3 % d’un cœur, sauf un essai à 1,3 % ; la version C# n’a été mesurée qu’une fois.
+
+| | Fonctions |
+|---|---|
+| ✅ **Déjà reprises** | Mesure par carte (automatique, carte précise ou cumul), graphique réception / envoi avec maximum et moyenne, lissage des débits, apparence lue dans les réglages (thème, couleurs, polices, grille, cadre, bandeau compact, opacité), bandeau au survol, déplacement avec accrochage aux bords, redimensionnement par le coin inférieur droit, icône de notification et menu, infobulle, instance unique. |
+| ⏳ **Pas encore** | Fenêtre des paramètres, historique SQLite et reprise du graphique, fenêtre Consommation, IPv4 publique, export CSV, lancement avec Windows. |
+
+- Les deux versions peuvent fonctionner en même temps : chacune a sa propre instance unique.
+- Les réglages de la version Rust sont dans `%LOCALAPPDATA%\MiniDebitRust\settings.json`, au même format que ceux de la version C#. Au premier lancement, elle reprend ceux de la version C# s’ils existent, sauf la position ; le fichier de la version C# est seulement lu, jamais modifié. En attendant la fenêtre des paramètres, les réglages se modifient dans ce fichier, MiniDébit fermé.
+- Le numéro de version figure en tête du menu contextuel et dans les propriétés de l’exécutable.
+
+Les tests et le diagnostic vérifient les calculs, la lecture réelle des cartes Windows, le rendu, l’affichage du bandeau au survol, l’accrochage aux bords et l’instance unique. Restent à confirmer à l’usage : les gestes réels à la souris (déplacement, redimensionnement), le menu de l’icône de notification, l’infobulle et les écrans réglés à plus de 100 %.
+
+Pour compiler, tester et publier, avec la chaîne Rust `x86_64-pc-windows-msvc` :
+
+```powershell
+.\rust\build.ps1 -Test
+```
+
+Le script lance les tests puis publie l’exécutable unique `rust\dist\MiniDebitRust.exe`. Il est autonome : il ne dépend ni du runtime .NET ni du redistribuable Visual C++. Le dossier `dist` de la version C# n’est pas touché. `scripts\verifier-rust.ps1` contrôle ensuite l’exécutable publié en mode diagnostic, sans écrire aucun réglage : contrôle interne du câblage (`--self-check`), captures (`--capture`, `--capture-hover`, `--demo-chart`) et mesure réelle (`--smoke-report`). Comme pour la version C#, `--diagnostic-settings chemin.json` et `--compact` permettent d’essayer d’autres réglages.

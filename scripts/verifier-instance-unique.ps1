@@ -1,8 +1,10 @@
 # Checks the published executable: it starts, and a second launch re-shows the
 # running widget instead of starting another process. Uses the real user settings.
+# Works for the C# executable (default) and for the Rust one: -Exe rust\dist\MiniDebitRust.exe
 param([string]$Exe = (Join-Path $PSScriptRoot '..\dist\MiniDebit.exe'))
 $ErrorActionPreference = 'Stop'
-if (Get-Process MiniDebit -ErrorAction SilentlyContinue) { throw 'MiniDebit is already running: close it first.' }
+$name = [IO.Path]::GetFileNameWithoutExtension($Exe)
+if (Get-Process $name -ErrorAction SilentlyContinue) { throw "$name is already running: close it first." }
 Add-Type -Namespace MiniDebitCheck -Name Native -MemberDefinition @'
 public delegate bool EnumProc(IntPtr h, IntPtr l);
 [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr l);
@@ -35,7 +37,7 @@ try {
     Start-Sleep 1
     $second = Start-Process $Exe -PassThru
     Start-Sleep 4
-    $count = @(Get-Process MiniDebit).Count
+    $count = @(Get-Process $name).Count
     $visible = $native::IsWindowVisible($window)
     "Second launch exited: $($second.HasExited); processes: $count; widget visible again: $visible"
     $failed = -not $second.HasExited -or $count -ne 1 -or -not $visible
