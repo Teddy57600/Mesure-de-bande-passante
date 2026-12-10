@@ -1,15 +1,18 @@
 //! MiniDébit, version Rust : widget Windows de suivi du trafic réseau.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+mod export;
 mod gdip;
 mod history;
 mod monitor;
 mod placement;
+mod public_ip;
 mod render;
 mod screen;
 mod settings;
 mod settings_window;
 mod smoother;
+mod startup;
 mod surface;
 mod units;
 mod usage;
@@ -72,7 +75,7 @@ fn run() -> i32 {
         }
         let Some(_graphics) = gdip::Session::start() else { return 1 };
         // Chemin non développé : la capture de documentation ne montre pas le nom de la session Windows.
-        return settings_window::run_capture(&settings, tab, path, r"%LOCALAPPDATA%\MiniDebit\traffic.sqlite");
+        return settings_window::run_capture(&settings, tab, path, r"%LOCALAPPDATA%\MiniDebit\traffic.sqlite", None);
     }
 
     // Capture de la fenêtre Consommation, seule : données d'exemple, ou la base donnée par --history-db.

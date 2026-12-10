@@ -17,10 +17,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Controls::Dialogs::{GetSaveFileNameW, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW};
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_F5, VK_LEFT, VK_RIGHT};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{PCWSTR, w};
 
 const LOGICAL: (f32, f32) = (640.0, 452.0);
 const TIMER_REFRESH: usize = 1;
@@ -570,48 +569,13 @@ fn export(hwnd: HWND) {
     let Some(Some((csv, name))) = with_state(|state| {
         state.current().map(|report| {
             let (now, zone) = (now_ms(), WindowsZone);
-            let time = zone.local(now);
-            let name = format!(
-                "MiniDebit-consommation-{}-{:04}{:02}{:02}-{:02}{:02}{:02}.csv",
-                state.view.title().replace(' ', ""),
-                time.year,
-                time.month,
-                time.day,
-                time.hour,
-                time.minute,
-                now.rem_euclid(60_000) / 1000
-            );
+            let name = format!("MiniDebit-consommation-{}-{}.csv", state.view.title().replace(' ', ""), crate::export::stamp(now, &zone));
             (usage::csv(report, &zone), name)
         })
     }) else {
         return;
     };
-    let mut file = [0u16; 520];
-    for (slot, unit) in file.iter_mut().zip(name.encode_utf16()) {
-        *slot = unit;
-    }
-    let filter: Vec<u16> = "CSV (*.csv)\0*.csv\0\0".encode_utf16().collect();
-    let mut dialog = OPENFILENAMEW {
-        lStructSize: size_of::<OPENFILENAMEW>() as u32,
-        hwndOwner: hwnd,
-        lpstrFilter: PCWSTR(filter.as_ptr()),
-        lpstrFile: PWSTR(file.as_mut_ptr()),
-        nMaxFile: file.len() as u32,
-        lpstrDefExt: w!("csv"),
-        Flags: OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
-        ..Default::default()
-    };
-    if !unsafe { GetSaveFileNameW(&mut dialog) }.as_bool() {
-        return;
-    }
-    let length = file.iter().position(|unit| *unit == 0).unwrap_or(file.len());
-    let path = PathBuf::from(String::from_utf16_lossy(&file[..length]));
-    // Marque UTF-8 en tête, pour que les tableurs lisent les accents.
-    let content = [&[0xEF, 0xBB, 0xBF][..], csv.as_bytes()].concat();
-    if let Err(error) = std::fs::write(&path, content) {
-        let (message, title) = (wide(&error.to_string()), wide("Export impossible"));
-        unsafe { MessageBoxW(Some(hwnd), PCWSTR(message.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONWARNING) };
-    }
+    crate::export::save_csv(hwnd, &name, &csv);
 }
 
 fn perform(hwnd: HWND, action: Action) {

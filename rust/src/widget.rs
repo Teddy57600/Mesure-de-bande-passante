@@ -5,6 +5,7 @@ use crate::gdip::{self, wide};
 use crate::history;
 use crate::monitor::{NetworkMonitor, Sample, TrafficAverage, TrafficPeak};
 use crate::placement::{self, Bounds, WindowDrag};
+use crate::public_ip::PublicIpv4;
 use crate::render::{self, Fonts, Scene};
 use crate::screen::{cursor_position, dpi_scale, window_bounds, working_area};
 use crate::settings::Settings;
@@ -49,6 +50,7 @@ const MENU_RESET: usize = 3;
 const MENU_QUIT: usize = 4;
 const MENU_SETTINGS: usize = 5;
 const MENU_USAGE: usize = 6;
+const MENU_EXPORT: usize = 7;
 
 const MINIMUM_SIZE: (f32, f32) = (270.0, 145.0);
 const MAXIMUM_SIZE: (f32, f32) = (1000.0, 600.0);
@@ -85,6 +87,7 @@ enum Action {
     Close,
     Settings,
     Usage,
+    Export,
     Drag(POINT),
     BeginResize,
     EndResize,
@@ -100,6 +103,9 @@ struct App {
     options: Diagnostic,
     monitor: NetworkMonitor,
     smoother: RateSmoother,
+    public_ipv4: PublicIpv4,
+    /// Un diagnostic n'interroge ipify que pour le rapport `--smoke-report`.
+    lookup_allowed: bool,
     displayed_adapter: String,
     history: VecDeque<Sample>,
     history_path: Option<PathBuf>,
@@ -203,6 +209,7 @@ impl App {
             self.displayed_adapter = self.monitor.active_adapter_key.clone();
         }
         self.smoother.update(&self.current, self.settings.rates.smoothing_level, !self.displayed_adapter.is_empty());
+        self.update_public_ipv4();
         self.sample_count += 1;
         self.history.push_back(self.current);
         self.trim_history();
@@ -220,6 +227,18 @@ impl App {
         }
         if self.visible() {
             self.render();
+        }
+    }
+
+    fn update_public_ipv4(&mut self) {
+        self.public_ipv4.update(self.monitor.public_ipv4_target.clone(), self.settings.show_public_ipv4 && self.lookup_allowed);
+    }
+
+    /// Nom de la carte mesurée, suivi de son IPv4 publique quand elle est connue.
+    fn adapter_caption(&self) -> String {
+        match &self.public_ipv4.address {
+            Some(address) => format!("{} ({address})", self.monitor.status),
+            None => self.monitor.status.clone(),
         }
     }
 
@@ -323,6 +342,7 @@ impl App {
         }
         let scale = self.scale_factor();
         let header = self.header_visible();
+        let caption = self.adapter_caption();
         let Some(surface) = self.surface.as_mut() else { return };
         {
             let Some(bitmap) = (unsafe { gdip::Bitmap::over_pixels(width, height, surface.pixels) }) else { return };
@@ -339,7 +359,7 @@ impl App {
                 average: self.average,
                 header,
                 hover: self.hover,
-                caption: &self.monitor.status,
+                caption: &caption,
                 width: width as f32 / scale,
                 height: height as f32 / scale,
             };
@@ -486,6 +506,7 @@ impl App {
         new.normalize();
         self.settings = new;
         self.fonts = Fonts::new(&self.settings);
+        self.update_public_ipv4();
         if measurement_changed {
             // Autre carte : volumes de session et graphique repartent de zéro.
             self.monitor.reset();
@@ -608,7 +629,7 @@ impl App {
         };
         let text = format!(
             "{}\nSession : ↓ {}   ↑ {}\n{average}Échelle : {} • Période : {}\nGlisser pour déplacer • coin inférieur droit pour redimensionner",
-            self.monitor.status,
+            self.adapter_caption(),
             units::volume(self.monitor.total_down()),
             units::volume(self.monitor.total_up()),
             units::rate(self.scale, bits),
@@ -651,6 +672,8 @@ impl App {
             "SampleCount": self.sample_count,
             "TotalDown": self.monitor.total_down(),
             "TotalUp": self.monitor.total_up(),
+            "ExternalIpv4": self.public_ipv4.address,
+            "ExternalIpv4Error": self.public_ipv4.last_error,
             "HistoryRead": self.history_path.is_some(),
             "RestoredSamples": self.restored_samples,
             "DpiScale": self.scale_factor(),
@@ -715,7 +738,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
     add(MF_STRING, MENU_USAGE, "Consommation…");
     add(MF_STRING | if on_top { MF_CHECKED } else { MF_UNCHECKED }, MENU_ON_TOP, "Toujours au premier plan");
     add(MF_STRING, MENU_RESET, "Remettre les compteurs à zéro");
-    add(MF_STRING | MF_GRAYED, 0, "Exporter le graphique en CSV… (à venir)");
+    add(MF_STRING, MENU_EXPORT, "Exporter le graphique en CSV…");
     add(MF_SEPARATOR, 0, "");
     add(MF_STRING, MENU_QUIT, "Quitter");
     let command = unsafe {
@@ -747,6 +770,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
         MENU_QUIT => Action::Close,
         MENU_SETTINGS => Action::Settings,
         MENU_USAGE => Action::Usage,
+        MENU_EXPORT => Action::Export,
         _ => Action::None,
     };
     perform(hwnd, action);
@@ -778,7 +802,17 @@ fn perform(hwnd: HWND, action: Action) {
             let request = with_app(|app| (app.settings.clone(), app.visible().then(|| window_bounds(hwnd)), !app.options.enabled, app.history_path.clone()));
             if let Some((settings, beside, activate, history)) = request {
                 let history = history.map_or_else(|| "(aucune : diagnostic sans --history-db)".to_string(), |path| path.display().to_string());
-                crate::settings_window::open(Some(hwnd), &settings, beside, activate, &history);
+                // En diagnostic, la case « Lancer avec Windows » reste décochée et le registre n'est pas touché.
+                let startup = activate.then(crate::startup::Registration::for_this_program);
+                crate::settings_window::open(Some(hwnd), &settings, beside, activate, &history, startup);
+            }
+        }
+        Action::Export => {
+            // La boîte de dialogue traite des messages : le contenu est préparé avant, hors de l'état.
+            let zone = crate::usage::WindowsZone;
+            if let Some(csv) = with_app(|app| crate::export::graph_csv(app.history.iter(), &zone)) {
+                let now = (unix_now() * 1000.0) as i64;
+                crate::export::save_csv(hwnd, &format!("MiniDebit-{}.csv", crate::export::stamp(now, &zone)), &csv);
             }
         }
         Action::Usage => {
@@ -1042,7 +1076,9 @@ fn settings_check(hwnd: HWND, report: &Path) -> Vec<(&'static str, bool)> {
         message(controls.window, WM_COMMAND, id.0 as usize, 0);
     };
     // Réglages du widget que ce contrôle modifie : thème sombre, opacité, cadre, carte.
-    let applied = || with_app(|app| (app.settings.dark, app.settings.opacity_percent, app.settings.frame.enabled, app.settings.adapter_id.clone()));
+    let applied = || {
+        with_app(|app| (app.settings.dark, app.settings.opacity_percent, app.settings.frame.enabled, app.settings.adapter_id.clone(), app.settings.show_public_ipv4))
+    };
     let closed = || settings_window::handle().is_none();
     let mut checks = Vec::new();
 
@@ -1061,9 +1097,14 @@ fn settings_check(hwnd: HWND, report: &Path) -> Vec<(&'static str, bool)> {
     type_text(controls.opacity, "60");
     check(&controls, controls.frame_enabled, false);
     choose(&controls, controls.adapter, 1);
+    check(&controls, controls.show_public_ipv4, false);
+    // En diagnostic, cocher « Lancer avec Windows » ne touche pas au registre.
+    let registered = crate::startup::Registration::for_this_program().enabled();
+    check(&controls, controls.start_with_windows, !registered);
     checks.push(("SettingsNotAppliedBeforeSave", applied() == before));
     button(&controls, IDOK);
-    checks.push(("SettingsSavedToWidget", applied() == Some((true, 60, false, "all".to_string()))));
+    checks.push(("SettingsSavedToWidget", applied() == Some((true, 60, false, "all".to_string(), false))));
+    checks.push(("StartupUntouchedInDiagnostic", crate::startup::Registration::for_this_program().enabled() == registered));
     checks.push(("SettingsClosedAfterSave", closed()));
     let captured = with_app(|app| {
         if app.options.demo_chart {
@@ -1079,13 +1120,16 @@ fn settings_check(hwnd: HWND, report: &Path) -> Vec<(&'static str, bool)> {
     let shown = message(controls.theme, CB_GETCURSEL, 0, 0) == 0
         && text_of(controls.opacity) == "60"
         && message(controls.frame_enabled, BM_GETCHECK, 0, 0) == 0
-        && message(controls.adapter, CB_GETCURSEL, 0, 0) == 1;
+        && message(controls.adapter, CB_GETCURSEL, 0, 0) == 1
+        && message(controls.show_public_ipv4, BM_GETCHECK, 0, 0) == 0
+        && message(controls.start_with_windows, BM_GETCHECK, 0, 0) == 0;
     checks.push(("SettingsReopenedWithSavedValues", shown));
     let saved = applied();
     choose(&controls, controls.theme, 1);
     type_text(controls.opacity, "45");
     check(&controls, controls.frame_enabled, true);
     choose(&controls, controls.adapter, 0);
+    check(&controls, controls.show_public_ipv4, true);
     button(&controls, IDCANCEL);
     checks.push(("CancelChangesNothing", applied() == saved));
     checks.push(("SettingsClosedAfterCancel", closed()));
@@ -1106,7 +1150,7 @@ fn settings_check(hwnd: HWND, report: &Path) -> Vec<(&'static str, bool)> {
         type_text(controls.opacity, entry);
         let pressed = MSG { hwnd: controls.opacity, message: WM_KEYDOWN, wParam: WPARAM(key.0 as usize), ..Default::default() };
         let handled = unsafe { IsDialogMessageW(controls.window, &pressed) }.as_bool();
-        applied().map(|(_, opacity, _, _)| (handled, opacity, closed()))
+        applied().map(|(_, opacity, _, _, _)| (handled, opacity, closed()))
     };
     checks.push(("EnterSaves", opacity_after_key("70", VK_RETURN) == Some((true, 70, true))));
     checks.push(("EscapeCancels", opacity_after_key("50", VK_ESCAPE) == Some((true, 70, true))));
@@ -1116,7 +1160,7 @@ fn settings_check(hwnd: HWND, report: &Path) -> Vec<(&'static str, bool)> {
         let controls = open()?;
         type_text(controls.opacity, entry);
         button(&controls, IDOK);
-        applied().map(|(_, opacity, _, _)| opacity)
+        applied().map(|(_, opacity, _, _, _)| opacity)
     };
     checks.push(("UnreadableEntryKeepsValue", opacity_after("abc") == Some(70)));
     checks.push(("OutOfRangeEntryClamped", opacity_after("5") == Some(35) && closed()));
@@ -1385,6 +1429,8 @@ pub fn run(options: Options) -> i32 {
             options: Diagnostic { enabled: diagnostic, capture, capture_hover, report: report.clone(), self_check, demo_chart },
             monitor: NetworkMonitor::default(),
             smoother: RateSmoother::default(),
+            public_ipv4: PublicIpv4::default(),
+            lookup_allowed: !diagnostic || report.is_some(),
             displayed_adapter: String::new(),
             history: VecDeque::new(),
             history_path,

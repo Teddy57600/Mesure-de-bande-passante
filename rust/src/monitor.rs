@@ -1,5 +1,6 @@
 //! Mesure des débits : compteurs d'octets des cartes réseau Windows, lus à intervalle régulier.
 
+use crate::public_ip::Target;
 use std::collections::HashMap;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -144,6 +145,8 @@ pub struct Adapter {
     pub up: bool,
     pub has_gateway: bool,
     pub luid: u64,
+    /// Index IPv4 de l'interface si elle a une adresse IPv4 utilisable (ni boucle locale ni 169.254) ; sinon 0.
+    pub ipv4_index: u32,
 }
 
 /// Cartes mesurées pour un choix « auto », « all » ou un identifiant précis.
@@ -179,6 +182,8 @@ pub struct NetworkMonitor {
     pub status: String,
     /// Identifiants des cartes mesurées, séparés par des virgules ; vide si aucune.
     pub active_adapter_key: String,
+    /// Carte dont chercher l'IPv4 publique : seulement quand une seule carte est mesurée.
+    pub public_ipv4_target: Option<Target>,
 }
 
 impl Default for NetworkMonitor {
@@ -191,6 +196,7 @@ impl Default for NetworkMonitor {
             accumulator: RateAccumulator::default(),
             status: "Initialisation…".into(),
             active_adapter_key: String::new(),
+            public_ipv4_target: None,
         }
     }
 }
@@ -226,6 +232,7 @@ impl NetworkMonitor {
                 None => {
                     self.status = "Mesure indisponible".into();
                     self.active_adapter_key.clear();
+                    self.public_ipv4_target = None;
                     self.last_refresh = None;
                     self.last_sample = Some(now);
                     return self.accumulator.update(&[], 0.0, unix_now());
@@ -245,6 +252,8 @@ impl NetworkMonitor {
             selected[0].name.clone()
         };
         self.active_adapter_key = counters.iter().map(|c| c.id.as_str()).collect::<Vec<_>>().join(",");
+        self.public_ipv4_target = (counters.len() == 1 && selected.len() == 1 && selected[0].ipv4_index != 0)
+            .then(|| Target { adapter_id: selected[0].id.clone(), interface_index: selected[0].ipv4_index });
         let elapsed = self.last_sample.map_or(0.0, |at| now.duration_since(at).as_secs_f64());
         self.last_sample = Some(now);
         self.accumulator.update(&counters, elapsed, unix_now())
@@ -293,6 +302,7 @@ pub mod os {
                     up: entry.OperStatus == IfOperStatusUp,
                     has_gateway: unsafe { has_gateway(entry) },
                     luid: unsafe { entry.Luid.Value },
+                    ipv4_index: if unsafe { has_usable_ipv4(entry) } { unsafe { entry.Anonymous1.Anonymous.IfIndex } } else { 0 },
                 });
                 current = entry.Next;
             }
@@ -325,6 +335,23 @@ pub mod os {
         false
     }
 
+    /// Une adresse IPv4 qui n'est ni la boucle locale ni une adresse automatique 169.254.x.x.
+    unsafe fn has_usable_ipv4(entry: &IP_ADAPTER_ADDRESSES_LH) -> bool {
+        let mut unicast = entry.FirstUnicastAddress;
+        while !unicast.is_null() {
+            let item = unsafe { &*unicast };
+            let address = item.Address.lpSockaddr as *const u8;
+            if !address.is_null() && item.Address.iSockaddrLength >= 8 {
+                let bytes = unsafe { std::slice::from_raw_parts(address, 8) };
+                if u16::from_ne_bytes([bytes[0], bytes[1]]) == AF_INET && bytes[4] != 127 && !(bytes[4] == 169 && bytes[5] == 254) {
+                    return true;
+                }
+            }
+            unicast = item.Next;
+        }
+        false
+    }
+
     /// Octets reçus et envoyés depuis le démarrage de la carte.
     pub fn counters(luid: u64) -> Option<(u64, u64)> {
         let mut row = MIB_IF_ROW2::default();
@@ -342,7 +369,7 @@ mod tests {
     }
 
     fn adapter(id: &str, kind: u32, up: bool, has_gateway: bool) -> Adapter {
-        Adapter { id: id.into(), name: format!("Carte {id}"), description: String::new(), kind, up, has_gateway, luid: 0 }
+        Adapter { id: id.into(), name: format!("Carte {id}"), description: String::new(), kind, up, has_gateway, luid: 0, ipv4_index: 0 }
     }
 
     #[test]

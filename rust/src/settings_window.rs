@@ -1,6 +1,7 @@
 //! Fenêtre des paramètres : six onglets de contrôles Windows standards et des aperçus dessinés
 //! comme le widget. Même disposition que la version C# (`SettingsForm.cs`).
 
+use crate::startup::Registration;
 use crate::gdip::wide;
 use crate::placement::{self, Bounds};
 use crate::render::{self, Fonts};
@@ -367,6 +368,11 @@ struct State {
     fixed_scale: Number,
     on_top: HWND,
     show_at_startup: HWND,
+    start_with_windows: HWND,
+    show_public_ipv4: HWND,
+    /// Absent en diagnostic et en capture : la case reste décochée, le registre n'est jamais touché.
+    startup: Option<Registration>,
+    starts_with_windows: bool,
     snap: HWND,
     colors: [ColorField; 8],
     thickness: Number,
@@ -441,6 +447,7 @@ impl State {
         draft.fixed_scale_mbps = self.fixed_scale.value();
         draft.always_on_top = checked(self.on_top);
         draft.start_hidden = !checked(self.show_at_startup);
+        draft.show_public_ipv4 = checked(self.show_public_ipv4);
         draft.snap_to_edges = checked(self.snap);
         let graph = &mut draft.graph;
         graph.down_color = self.colors[DOWN].value();
@@ -747,7 +754,18 @@ fn pick_font(hwnd: HWND, maximum: bool) {
 
 /// Enregistrement : les réglages sont appliqués au widget, puis la fenêtre se ferme.
 fn save(hwnd: HWND) {
-    let Some((settings, owned)) = with_state(|state| (state.collect(), state.owner.is_some())) else { return };
+    let Some((settings, owned, startup)) = with_state(|state| {
+        // L'inscription n'est modifiée que si la case a changé.
+        let wanted = checked(state.start_with_windows);
+        let startup = state.startup.clone().filter(|_| wanted != state.starts_with_windows).map(|registration| (registration, wanted));
+        (state.collect(), state.owner.is_some(), startup)
+    }) else {
+        return;
+    };
+    if let Some(Err(error)) = startup.map(|(registration, wanted)| registration.set(wanted)) {
+        let (message, title) = (wide(&format!("Impossible de modifier le lancement avec Windows :\n{error}")), wide("MiniDébit"));
+        unsafe { MessageBoxW(Some(hwnd), PCWSTR(message.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONWARNING) };
+    }
     if owned {
         crate::widget::apply_settings(settings);
     }
@@ -910,7 +928,7 @@ fn create_font(scale: f32, points: f32, bold: bool) -> HFONT {
 /// Ouvre la fenêtre des paramètres, ou la ramène au premier plan si elle est déjà ouverte.
 /// `beside` : rectangle du widget à côté duquel se placer ; sinon au centre de l'écran principal.
 /// `history` : chemin affiché de la base lue pour la reprise du graphique.
-pub fn open(owner: Option<HWND>, settings: &Settings, beside: Option<Bounds>, activate: bool, history: &str) -> Option<HWND> {
+pub fn open(owner: Option<HWND>, settings: &Settings, beside: Option<Bounds>, activate: bool, history: &str, startup: Option<Registration>) -> Option<HWND> {
     if let Some(existing) = handle() {
         unsafe {
             let _ = ShowWindow(existing, SW_SHOW);
@@ -962,7 +980,7 @@ pub fn open(owner: Option<HWND>, settings: &Settings, beside: Option<Bounds>, ac
         };
         let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 
-        let state = build(hwnd, instance, owner, scale, settings, history);
+        let state = build(hwnd, instance, owner, scale, settings, history, startup);
         STATE.with(|cell| *cell.borrow_mut() = Some(state));
         HANDLE.set(hwnd.0 as isize);
         with_state(State::refresh);
@@ -990,7 +1008,7 @@ fn color_row(
     field
 }
 
-fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, settings: &Settings, history_path: &str) -> State {
+fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, settings: &Settings, history_path: &str, startup: Option<Registration>) -> State {
     let fonts = [create_font(scale, 9.5, false), create_font(scale, 16.0, true)];
     let mut ui = Ui { parent: hwnd, instance, font: fonts[0], scale, next_id: 100, next_hint: FIRST_HINT, page: COMMON, pages: Vec::new() };
     let mut actions = HashMap::new();
@@ -1050,17 +1068,15 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
     let on_top = ui.check(cell, "Garder au premier plan", settings.always_on_top);
     let cell = ui.row(8, 32, "Au lancement");
     let show_at_startup = ui.check(cell, "Afficher le widget", !settings.start_hidden);
-    // Deux fonctions pas encore reprises en Rust : montrées, mais inactives.
     let cell = ui.row(9, 32, "Démarrage");
-    let pending = ui.check(cell, "Lancer MiniDébit avec Windows (à venir)", false);
-    enable(pending, false);
+    let starts_with_windows = startup.as_ref().is_some_and(Registration::enabled);
+    let start_with_windows = ui.check(cell, "Lancer MiniDébit avec Windows", starts_with_windows);
     let cell = ui.row(10, 32, "Déplacement");
     let snap = ui.check(cell, "Accrocher aux bords de l’écran", settings.snap_to_edges);
     let cell = ui.row(11, 32, "Adresse externe");
-    let pending = ui.check(cell, "Afficher l’IPv4 publique (à venir)", settings.show_public_ipv4);
-    enable(pending, false);
+    let show_public_ipv4 = ui.check(cell, "Afficher l’IPv4 publique", settings.show_public_ipv4);
     ui.hint(
-        "La période affichée est indépendante du délai de mesure.\nLe cumul peut compter deux fois le trafic d’un VPN.\nLancement avec Windows et IPv4 publique : pas encore repris\ndans la version Rust ; ces réglages sont conservés tels quels.",
+        "La période affichée est indépendante du délai de mesure.\nLe cumul peut compter deux fois le trafic d’un VPN.\nIPv4 publique : recherche via ipify, toutes les 10 minutes, si la carte\nmesurée porte la route par défaut. Désactiver arrête les requêtes.",
         12,
         413,
         476,
@@ -1201,6 +1217,10 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
         fixed_scale,
         on_top,
         show_at_startup,
+        start_with_windows,
+        show_public_ipv4,
+        startup,
+        starts_with_windows,
         snap,
         colors: [down, up, background, grid, rate_background, rate_text, frame_color, maximum_color],
         thickness,
@@ -1230,8 +1250,8 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
 
 /// Fenêtre ouverte seule pour une capture de documentation : choisit l'onglet, attend que tout soit peint,
 /// enregistre l'image et se ferme. Renvoie le code de sortie du programme.
-pub fn run_capture(settings: &Settings, tab: usize, path: PathBuf, history: &str) -> i32 {
-    let Some(hwnd) = open(None, settings, None, false, history) else { return 1 };
+pub fn run_capture(settings: &Settings, tab: usize, path: PathBuf, history: &str, startup: Option<Registration>) -> i32 {
+    let Some(hwnd) = open(None, settings, None, false, history, startup) else { return 1 };
     with_state(|state| {
         state.capture = Some(path);
         state.show_page(tab);
@@ -1258,6 +1278,8 @@ pub struct TestControls {
     pub opacity: HWND,
     pub frame_enabled: HWND,
     pub reset_frame: HWND,
+    pub show_public_ipv4: HWND,
+    pub start_with_windows: HWND,
 }
 
 pub fn test_controls() -> Option<TestControls> {
@@ -1267,6 +1289,8 @@ pub fn test_controls() -> Option<TestControls> {
         theme: state.theme,
         opacity: state.opacity.edit,
         frame_enabled: state.frame_enabled,
+        show_public_ipv4: state.show_public_ipv4,
+        start_with_windows: state.start_with_windows,
         reset_frame: state
             .actions
             .iter()

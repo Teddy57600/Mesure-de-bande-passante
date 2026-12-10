@@ -10,7 +10,8 @@
 #   consommation-format*.png, consommation-copie.png   la même fenêtre lisant une base jetable, ou la copie
 #                           de la base réelle ; le fichier .txt voisin donne le nombre de mesures lues
 #   reglages-sombre.json, widget-sombre.png, parametres-sombre-*.png   réglages d'essai relus par l'exécutable
-#   smoke.json, widget-reel.png   mesure réelle de 32 s : carte, volumes, mémoire, processeur
+#   smoke.json, widget-reel.png   mesure réelle de 32 s : carte, volumes, mémoire, processeur, IPv4 publique
+#                           (smoke.json contient cette adresse : ne pas le diffuser)
 #   reprise-format2.*, reprise-format1.*   reprise du graphique depuis une base jetable (créée par
 #                           scripts\base-essai-rust.py) : rapport, capture du widget ; la base doit
 #                           rester identique à l'octet près
@@ -103,6 +104,12 @@ if (-not $SansMesure) {
     if ($smoke.SampleCount -lt 25) { throw "Trop peu de relevés : $($smoke.SampleCount)." }
     "Mesure réelle : version {0}, carte « {1} », {2} relevés, mémoire privée {3:N1} Mio, mémoire de travail {4:N1} Mio, processeur {5:N2} % d'un cœur." -f `
         $smoke.Version, $smoke.Adapter, $smoke.SampleCount, $smoke.PrivateMiB, $smoke.WorkingSetMiB, $smoke.CpuPercentOneCore
+    # IPv4 publique : demandée à ipify pendant la mesure. L'adresse reste dans smoke.json, jamais affichée ici.
+    if ($null -eq $smoke.ExternalIpv4 -and $null -eq $smoke.ExternalIpv4Error) { throw 'IPv4 publique : ni adresse ni erreur après 32 s.' }
+    if ($smoke.ExternalIpv4) {
+        if ($smoke.ExternalIpv4 -notmatch '^\d{1,3}(\.\d{1,3}){3}$') { throw 'IPv4 publique : réponse mal formée.' }
+        'IPv4 publique : obtenue (non affichée ; elle est dans smoke.json, à ne pas diffuser).'
+    } else { "IPv4 publique : non obtenue — $($smoke.ExternalIpv4Error)" }
 }
 
 # L'exécutable ne contient aucune instruction SQL d'écriture : seulement la requête de lecture.

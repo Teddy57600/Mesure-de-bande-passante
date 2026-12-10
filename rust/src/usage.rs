@@ -249,7 +249,7 @@ pub fn label(bucket: &Bucket, view: View, full: bool, zone: &dyn Zone) -> String
 }
 
 /// Instant au format ISO 8601 avec le décalage local, comme le format « O » de .NET.
-fn iso(utc_ms: i64, zone: &dyn Zone) -> String {
+pub fn iso(utc_ms: i64, zone: &dyn Zone) -> String {
     let minute = utc_ms - utc_ms.rem_euclid(60_000);
     let offset = zone.local(minute).as_utc_ms() - minute;
     let local = Civil::from_utc_ms(utc_ms + offset);
