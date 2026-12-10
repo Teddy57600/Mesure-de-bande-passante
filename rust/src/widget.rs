@@ -2,6 +2,7 @@
 //! avec icône de notification et menu contextuel.
 
 use crate::gdip::{self, wide};
+use crate::history;
 use crate::monitor::{NetworkMonitor, Sample, TrafficAverage, TrafficPeak};
 use crate::placement::{self, Bounds, WindowDrag};
 use crate::render::{self, Fonts, Scene};
@@ -13,6 +14,7 @@ use crate::units;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 use windows::Win32::Foundation::{COLORREF, FILETIME, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Gdi::{AC_SRC_ALPHA, AC_SRC_OVER, BLENDFUNCTION, ScreenToClient};
@@ -37,6 +39,7 @@ const TIMER_FINISH: usize = 3;
 
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_OTHER_INSTANCE: u32 = WM_APP + 2;
+const WM_HISTORY_READ: u32 = WM_APP + 3;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 const MENU_TOGGLE: usize = 1;
@@ -57,6 +60,8 @@ pub struct Options {
     /// Fichier où mémoriser les réglages ; absent en diagnostic, qui n'écrit jamais rien.
     pub settings_path: Option<PathBuf>,
     pub diagnostic: bool,
+    /// Base SQLite dont le graphique reprend les mesures, en lecture seule ; absente : pas de reprise.
+    pub history_path: Option<PathBuf>,
     pub capture: Option<PathBuf>,
     pub capture_hover: Option<PathBuf>,
     pub report: Option<PathBuf>,
@@ -93,6 +98,11 @@ struct App {
     smoother: RateSmoother,
     displayed_adapter: String,
     history: VecDeque<Sample>,
+    history_path: Option<PathBuf>,
+    /// Seule la dernière lecture demandée est fusionnée.
+    restore_ticket: usize,
+    restored_samples: usize,
+    restored: (Sender<Restored>, Receiver<Restored>),
     current: Sample,
     scale: f64,
     peak: TrafficPeak,
@@ -114,6 +124,13 @@ struct App {
     cpu_baseline: f64,
     watch: Instant,
     exit_code: i32,
+}
+
+/// Résultat d'une lecture de l'historique, faite hors du fil d'interface.
+struct Restored {
+    ticket: usize,
+    adapter: String,
+    samples: Vec<Sample>,
 }
 
 struct Diagnostic {
@@ -220,11 +237,52 @@ impl App {
     }
 
     fn reset_measurements(&mut self) {
+        // Une lecture de l'historique encore en cours n'est plus fusionnée : pas de reprise après une remise à zéro.
+        self.restore_ticket += 1;
         self.monitor.reset();
         self.smoother.reset();
         self.history.clear();
         self.current = Sample::default();
         self.tick();
+    }
+
+    /// Remplit la période visible avec ce que l'historique contient déjà pour la carte mesurée, lu
+    /// hors du fil d'interface : après un relancement, un changement de carte ou un allongement de
+    /// la période, le graphique ne repart pas vide.
+    fn restore_history(&mut self) {
+        let Some(path) = self.history_path.clone() else { return };
+        let adapter = self.monitor.active_adapter_key.clone();
+        if adapter.is_empty() {
+            return;
+        }
+        self.restore_ticket += 1;
+        let (ticket, limit) = (self.restore_ticket, self.maximum_samples());
+        let from = unix_now() - self.settings.history_seconds as f64;
+        let (sender, window) = (self.restored.0.clone(), self.hwnd.0 as usize);
+        std::thread::spawn(move || {
+            let samples = history::recent(&path, &adapter, from, limit);
+            if sender.send(Restored { ticket, adapter, samples }).is_ok() {
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(window as *mut _)), WM_HISTORY_READ, WPARAM(0), LPARAM(0));
+                }
+            }
+        });
+    }
+
+    /// Fusionne les lectures terminées : les mesures faites depuis sont toutes gardées, seules de
+    /// plus anciennes viennent de l'historique.
+    fn history_read(&mut self) {
+        while let Ok(read) = self.restored.1.try_recv() {
+            if read.ticket != self.restore_ticket || read.samples.is_empty() || read.adapter != self.monitor.active_adapter_key {
+                continue;
+            }
+            self.restored_samples = history::merge_older(&mut self.history, &read.samples);
+            self.trim_history();
+            self.update_statistics();
+            if self.visible() {
+                self.render();
+            }
+        }
     }
 
     /// Données d'exemple pour les captures de documentation, identiques à celles de la version C#.
@@ -418,6 +476,7 @@ impl App {
     /// de la fenêtre. Renvoie ce que l'appelant doit régler hors de l'état : premier plan, délai.
     fn apply(&mut self, mut new: Settings) -> (bool, u32) {
         let measurement_changed = new.adapter_id != self.settings.adapter_id;
+        let longer = new.history_seconds > self.settings.history_seconds;
         (new.x, new.y, new.width, new.height) = (self.settings.x, self.settings.y, self.settings.width, self.settings.height);
         new.normalize();
         self.settings = new;
@@ -436,6 +495,9 @@ impl App {
         }
         self.trim_history();
         self.update_statistics();
+        if measurement_changed || longer {
+            self.restore_history();
+        }
         (self.settings.always_on_top, self.settings.interval_ms as u32)
     }
 
@@ -584,6 +646,8 @@ impl App {
             "SampleCount": self.sample_count,
             "TotalDown": self.monitor.total_down(),
             "TotalUp": self.monitor.total_up(),
+            "HistoryRead": self.history_path.is_some(),
+            "RestoredSamples": self.restored_samples,
             "DpiScale": self.scale_factor(),
             "WorkingSetMiB": memory.WorkingSetSize as f64 / 1_048_576.0,
             "PrivateMiB": memory.PrivateUsage as f64 / 1_048_576.0,
@@ -705,9 +769,10 @@ fn perform(hwnd: HWND, action: Action) {
         },
         Action::Settings => {
             // À côté du widget s'il est visible ; un diagnostic ne prend pas le focus.
-            let request = with_app(|app| (app.settings.clone(), app.visible().then(|| window_bounds(hwnd)), !app.options.enabled));
-            if let Some((settings, beside, activate)) = request {
-                crate::settings_window::open(Some(hwnd), &settings, beside, activate);
+            let request = with_app(|app| (app.settings.clone(), app.visible().then(|| window_bounds(hwnd)), !app.options.enabled, app.history_path.clone()));
+            if let Some((settings, beside, activate, history)) = request {
+                let history = history.map_or_else(|| "(aucune : diagnostic sans --history-db)".to_string(), |path| path.display().to_string());
+                crate::settings_window::open(Some(hwnd), &settings, beside, activate, &history);
             }
         }
         Action::Drag(pointer) => unsafe {
@@ -777,6 +842,8 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
     let free = moved(area.left + 300, middle) == (true, area.left + 300, middle);
     let kept_inside = moved(area.left - 500, area.bottom + 500) == (true, area.left, area.bottom - height);
 
+    // Avant le contrôle des paramètres, qui change de carte.
+    let restore_checks = restore_check();
     let settings_checks = settings_check(hwnd, path);
 
     send(WM_KEYDOWN, VK_ESCAPE.0 as usize, 0);
@@ -797,6 +864,7 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
         ("KeptInsideWorkingArea", kept_inside),
         ("EscapeHides", escape_hides),
     ];
+    checks.extend(restore_checks);
     checks.extend(settings_checks);
     let passed = checks.iter().all(|(_, ok)| *ok);
     let report: serde_json::Map<String, serde_json::Value> =
@@ -805,6 +873,75 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
         let _ = std::fs::create_dir_all(folder);
     }
     serde_json::to_string_pretty(&report).is_ok_and(|json| std::fs::write(path, json).is_ok()) && passed
+}
+
+/// Contrôle interne de la reprise du graphique, seulement avec une base donnée par `--history-db` :
+/// le graphique est vidé, puis chaque cas doit le remplir de nouveau depuis l'historique, ou non.
+fn restore_check() -> Vec<(&'static str, bool)> {
+    if with_app(|app| app.history_path.is_none()).unwrap_or(true) {
+        return Vec::new();
+    }
+    // Ne garde que la dernière mesure, comme si rien n'avait encore été repris.
+    let empty = || {
+        with_app(|app| {
+            app.restored_samples = 0;
+            let last = app.history.back().copied();
+            app.history.clear();
+            app.history.extend(last);
+        });
+    };
+    // Laisse à la lecture en arrière-plan le temps d'arriver ; renvoie le nombre de mesures reprises.
+    let restored = |wait_milliseconds: u32| {
+        let mut count = 0;
+        for _ in 0..wait_milliseconds / 10 {
+            count = with_app(|app| {
+                app.history_read();
+                app.restored_samples
+            })
+            .unwrap_or(0);
+            if count > 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        count
+    };
+    let change = |edit: &dyn Fn(&mut Settings, &App)| {
+        with_app(|app| {
+            let mut settings = app.settings.clone();
+            edit(&mut settings, app);
+            app.apply(settings);
+        });
+    };
+    let at_startup = with_app(|app| app.restored_samples).unwrap_or(0) > 0;
+    empty();
+    change(&|_, _| {});
+    let unchanged = restored(300) == 0;
+    change(&|settings, _| settings.history_seconds += 60);
+    let longer = restored(3000) > 0;
+    empty();
+    change(&|settings, _| settings.history_seconds -= 30);
+    let shorter = restored(300) == 0;
+    // La carte choisie automatiquement, désignée cette fois par son identifiant : même historique.
+    change(&|settings, app| settings.adapter_id = app.monitor.active_adapter_key.clone());
+    let adapter = restored(3000) > 0;
+    // Les mesures reprises précèdent celles en mémoire, dans l'ordre du temps, sous la borne.
+    let ordered = with_app(|app| {
+        app.history.len() <= app.maximum_samples() && app.history.iter().zip(app.history.iter().skip(1)).all(|(before, after)| before.time <= after.time)
+    })
+    .unwrap_or(false);
+    empty();
+    with_app(App::reset_measurements);
+    let reset = restored(300) == 0 && with_app(|app| app.history.len()) == Some(1);
+    vec![
+        ("RestoredAtStartup", at_startup),
+        ("NoRestoreWithoutChange", unchanged),
+        ("RestoredOnLongerPeriod", longer),
+        ("NoRestoreOnShorterPeriod", shorter),
+        ("RestoredOnAdapterChange", adapter),
+        ("RestoredSamplesOrderedAndBounded", ordered),
+        ("NoRestoreAfterReset", reset),
+    ]
 }
 
 /// Contrôle interne de la fenêtre des paramètres : l'ouvre comme le fait la roue dentée, y fait
@@ -1064,6 +1201,10 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             return LRESULT(0);
         }
         WM_OTHER_INSTANCE => Some(Action::Show),
+        WM_HISTORY_READ => {
+            with_app(App::history_read);
+            return LRESULT(0);
+        }
         WM_ENDSESSION => {
             if wparam.0 != 0 {
                 with_app(App::save_settings);
@@ -1112,7 +1253,7 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
 
 /// Ouvre le widget et traite ses messages jusqu'à sa fermeture ; renvoie le code de sortie.
 pub fn run(options: Options) -> i32 {
-    let Options { mut settings, settings_path, diagnostic, capture, capture_hover, report, self_check, demo_chart, long_benchmark, activation } =
+    let Options { mut settings, settings_path, diagnostic, history_path, capture, capture_hover, report, self_check, demo_chart, long_benchmark, activation } =
         options;
     settings.normalize();
     unsafe {
@@ -1182,6 +1323,10 @@ pub fn run(options: Options) -> i32 {
             smoother: RateSmoother::default(),
             displayed_adapter: String::new(),
             history: VecDeque::new(),
+            history_path,
+            restore_ticket: 0,
+            restored_samples: 0,
+            restored: channel(),
             current: Sample::default(),
             scale: 125_000.0,
             peak: TrafficPeak::default(),
@@ -1206,6 +1351,7 @@ pub fn run(options: Options) -> i32 {
         app.create_tooltip(instance);
         app.add_tray_icon();
         app.tick();
+        app.restore_history();
         app.render();
         let (interval, hidden) = (app.settings.interval_ms as u32, app.settings.start_hidden && !diagnostic);
         APP.with(|cell| *cell.borrow_mut() = Some(app));

@@ -263,7 +263,8 @@ impl FrameAppearance {
     }
 }
 
-/// Conservé tel quel dans le fichier ; l'historique SQLite n'est pas encore repris en Rust.
+/// Conservé tel quel dans le fichier : la version Rust lit l'historique de la version C# sans
+/// l'écrire, ces deux réglages n'ont donc pas encore d'effet.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct HistorySettings {
@@ -429,6 +430,11 @@ pub fn settings_path() -> PathBuf {
 /// Réglages de la version C#, uniquement lus pour la reprise au premier lancement.
 pub fn csharp_settings_path() -> PathBuf {
     local_app_data().join("MiniDebit").join("settings.json")
+}
+
+/// Historique enregistré par la version C#, uniquement lu (reprise du graphique).
+pub fn csharp_history_path() -> PathBuf {
+    local_app_data().join("MiniDebit").join("traffic.sqlite")
 }
 
 #[cfg(test)]

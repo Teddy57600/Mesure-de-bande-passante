@@ -909,7 +909,8 @@ fn create_font(scale: f32, points: f32, bold: bool) -> HFONT {
 
 /// Ouvre la fenêtre des paramètres, ou la ramène au premier plan si elle est déjà ouverte.
 /// `beside` : rectangle du widget à côté duquel se placer ; sinon au centre de l'écran principal.
-pub fn open(owner: Option<HWND>, settings: &Settings, beside: Option<Bounds>, activate: bool) -> Option<HWND> {
+/// `history` : chemin affiché de la base lue pour la reprise du graphique.
+pub fn open(owner: Option<HWND>, settings: &Settings, beside: Option<Bounds>, activate: bool, history: &str) -> Option<HWND> {
     if let Some(existing) = handle() {
         unsafe {
             let _ = ShowWindow(existing, SW_SHOW);
@@ -961,7 +962,7 @@ pub fn open(owner: Option<HWND>, settings: &Settings, beside: Option<Bounds>, ac
         };
         let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 
-        let state = build(hwnd, instance, owner, scale, settings);
+        let state = build(hwnd, instance, owner, scale, settings, history);
         STATE.with(|cell| *cell.borrow_mut() = Some(state));
         HANDLE.set(hwnd.0 as isize);
         with_state(State::refresh);
@@ -989,7 +990,7 @@ fn color_row(
     field
 }
 
-fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, settings: &Settings) -> State {
+fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, settings: &Settings, history_path: &str) -> State {
     let fonts = [create_font(scale, 9.5, false), create_font(scale, 16.0, true)];
     let mut ui = Ui { parent: hwnd, instance, font: fonts[0], scale, next_id: 100, next_hint: FIRST_HINT, page: COMMON, pages: Vec::new() };
     let mut actions = HashMap::new();
@@ -1126,19 +1127,15 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
     let cell = ui.row(1, 40, "Conservation (jours)");
     let retention = ui.number(cell, 1.0, 90.0, settings.storage.retention_days as f64, 1.0, 0);
     ui.hint(
-        "Toutes les mesures sont conservées, à la fréquence configurée.\n\nLes écritures sont regroupées toutes les 30 secondes environ,\nen arrière-plan, avec un tampon borné.\n\nDonnées : horodatage, interface, débits, volumes et durée mesurée.\nLe contenu du trafic n’est pas enregistré.",
+        "Version Rust : elle lit l’historique de la version C#, sans jamais l’écrire.\n\nAu lancement, au changement de carte et quand la période s’allonge,\nle graphique reprend les mesures que la version C# a enregistrées.\n\nLes deux réglages ci-dessus sont mémorisés ; ils s’appliqueront\nquand la version Rust enregistrera elle-même l’historique.",
         12,
         112,
         476,
         155,
     );
-    ui.label(
-        "Version Rust : l’enregistrement de l’historique n’est pas encore repris.\nCes deux réglages sont mémorisés et s’appliqueront quand il le sera.",
-        12,
-        282,
-        476,
-        60,
-    );
+    ui.label("Base lue, en lecture seule :", 12, 282, 476, 20);
+    let id = ui.id();
+    ui.create(w!("EDIT"), history_path, (ES_AUTOHSCROLL | ES_READONLY) as u32 | WS_TABSTOP.0, true, PAGE.0 + 12, PAGE.1 + 309, 476, 24, id);
 
     // Cadre.
     ui.page = 4;
@@ -1233,8 +1230,8 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
 
 /// Fenêtre ouverte seule pour une capture de documentation : choisit l'onglet, attend que tout soit peint,
 /// enregistre l'image et se ferme. Renvoie le code de sortie du programme.
-pub fn run_capture(settings: &Settings, tab: usize, path: PathBuf) -> i32 {
-    let Some(hwnd) = open(None, settings, None, false) else { return 1 };
+pub fn run_capture(settings: &Settings, tab: usize, path: PathBuf, history: &str) -> i32 {
+    let Some(hwnd) = open(None, settings, None, false, history) else { return 1 };
     with_state(|state| {
         state.capture = Some(path);
         state.show_page(tab);

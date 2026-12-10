@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 mod gdip;
+mod history;
 mod monitor;
 mod placement;
 mod render;
@@ -64,7 +65,8 @@ fn run() -> i32 {
             settings.rates.compact = true;
         }
         let Some(_graphics) = gdip::Session::start() else { return 1 };
-        return settings_window::run_capture(&settings, tab, path);
+        // Chemin non développé : la capture de documentation ne montre pas le nom de la session Windows.
+        return settings_window::run_capture(&settings, tab, path, r"%LOCALAPPDATA%\MiniDebit\traffic.sqlite");
     }
 
     let instance = if diagnostic { None } else { Some(single_instance()) };
@@ -93,6 +95,8 @@ fn run() -> i32 {
             settings,
             settings_path,
             diagnostic,
+            // Un diagnostic ne lit jamais l'historique de l'utilisateur : seulement une base donnée pour l'essai.
+            history_path: if diagnostic { argument(&arguments, "--history-db") } else { Some(settings::csharp_history_path()) },
             capture,
             capture_hover,
             report,
