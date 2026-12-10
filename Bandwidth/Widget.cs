@@ -517,7 +517,7 @@ public sealed class Widget : Form
 
     private void OpenSettings()
     {
-        using var dialog = new SettingsForm(settings, ownedIcon!, () => recorder.Status);
+        using var dialog = new SettingsForm(settings, ownedIcon!, () => recorder.Status, diagnostic ? null : StartupRegistration.ForThisProgram());
         if (Visible) { dialog.StartPosition = FormStartPosition.Manual; dialog.Location = Location; }
         int shownSeconds = settings.HistorySeconds;
         if (dialog.ShowDialog(this) != DialogResult.OK) return;

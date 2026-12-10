@@ -22,7 +22,8 @@ public sealed class SettingsForm : Form
         }
     }
 
-    public SettingsForm(Settings settings, Icon icon, Func<string>? storageStatus = null)
+    // Without "startup" (documentation captures), the option is shown unchecked and never touches the registry.
+    public SettingsForm(Settings settings, Icon icon, Func<string>? storageStatus = null, StartupRegistration? startup = null)
     {
         Text = $"MiniDébit {typeof(SettingsForm).Assembly.GetName().Version?.ToString(3)} — Paramètres";
         Icon = icon;
@@ -68,7 +69,7 @@ public sealed class SettingsForm : Form
             table.Controls.Add(new Label { Text = label, Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft }, 0, row);
             table.Controls.Add(control, 1, row);
         }
-        var table = Table(general, 11, 35);
+        var table = Table(general, 12, 32);
         var adapter = Choice(new AdapterChoice("auto", "Automatique (une carte)"), new AdapterChoice("all", "Toutes les cartes (cumul)"));
         try { adapter.Items.AddRange(NetworkMonitor.Choices().Cast<object>().ToArray()); }
         catch (System.Net.NetworkInformation.NetworkInformationException) { }
@@ -88,10 +89,13 @@ public sealed class SettingsForm : Form
         Row(table, 7, "Affichage", onTop);
         var showAtStartup = new CheckBox { Text = "Afficher le widget", Checked = !settings.StartHidden, Dock = DockStyle.Fill };
         Row(table, 8, "Au lancement", showAtStartup);
+        bool startsWithWindows = startup?.Enabled == true;
+        var startWithWindows = new CheckBox { Text = "Lancer MiniDébit avec Windows", Checked = startsWithWindows, Dock = DockStyle.Fill };
+        Row(table, 9, "Démarrage", startWithWindows);
         var snap = new CheckBox { Text = "Accrocher aux bords de l’écran", Checked = settings.SnapToEdges, Dock = DockStyle.Fill };
-        Row(table, 9, "Déplacement", snap);
+        Row(table, 10, "Déplacement", snap);
         var showPublicIpv4 = new CheckBox { Text = "Afficher l’IPv4 publique", Checked = settings.ShowPublicIpv4, Dock = DockStyle.Fill };
-        Row(table, 10, "Adresse externe", showPublicIpv4);
+        Row(table, 11, "Adresse externe", showPublicIpv4);
         general.Controls.Add(new Label { Location = new Point(12, 413), Size = new Size(476, 85), ForeColor = Color.FromArgb(94, 115, 141), Text = "La période affichée est indépendante du délai de mesure.\nLe cumul peut compter deux fois le trafic d’un VPN.\nIPv4 publique : recherche via ipify sur la carte sélectionnée,\ntoutes les 10 minutes. Désactiver arrête les requêtes." });
 
         var appearance = settings.Graph;
@@ -345,6 +349,12 @@ public sealed class SettingsForm : Form
             settings.Frame = ReadFrame();
             settings.Storage.Enabled = storeEnabled.Checked;
             settings.Storage.RetentionDays = (int)retention.Value;
+            if (startup is not null && startWithWindows.Checked != startsWithWindows)
+            {
+                try { startup.Set(startWithWindows.Checked); }
+                catch (Exception ex) when (ex is System.Security.SecurityException or UnauthorizedAccessException or IOException)
+                { MessageBox.Show(this, $"Impossible de modifier le lancement avec Windows :\n{ex.Message}", "MiniDébit", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            }
             DialogResult = DialogResult.OK;
         };
     }

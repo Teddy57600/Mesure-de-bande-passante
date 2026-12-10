@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-1.2.7-0078FF?style=flat-square" alt="Version 1.2.7" />
+<img src="https://img.shields.io/badge/version-1.2.8-0078FF?style=flat-square" alt="Version 1.2.8" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/.NET-10-512BD4?style=flat-square" alt=".NET 10" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -105,7 +105,7 @@ Si la carte est hors ligne, sans IPv4 ou sans accès à ce service, le nom reste
 
 | Onglet | Ce que vous pouvez régler |
 |---|---|
-| **Général** | Carte réseau, actualisation, période, unités, thème, opacité et comportement de la fenêtre. |
+| **Général** | Carte réseau, actualisation, période, unités, thème, opacité, comportement de la fenêtre et lancement avec Windows. |
 | **Graphique** | Couleurs, traits, remplissage, grille, marges et repères Max / Moyenne. |
 | **Débits** | Police, couleurs, bandeau compact et lissage adaptatif. |
 | **Historique** | Enregistrement SQLite et durée de conservation. |
@@ -155,6 +155,7 @@ Dans **Débits → Bandeau compact**, cocher **Réduire les marges verticales** 
 | Échelle verticale | Automatique, ou plafond fixe en Mbit/s |
 | Premier plan | Activé ou désactivé |
 | Au lancement | Widget visible ou uniquement icône près de l’horloge |
+| Démarrage | Lancer MiniDébit avec Windows ; décoché par défaut |
 
 Le mode automatique favorise une carte Ethernet/Wi-Fi active avec une passerelle. Pour choisir exactement le lien à surveiller, sélectionner sa carte explicitement. Le cumul peut compter deux fois un trafic traversant une carte VPN et sa carte physique ; il faut donc privilégier une seule carte pour cette utilisation. Une sélection explicite indisponible affiche zéro jusqu’à sa reconnexion ; elle ne bascule pas sur une autre carte.
 
@@ -196,7 +197,7 @@ La fermeture normale écrit le dernier lot, avec une attente maximale de deux se
 
 La purge des anciennes mesures intervient lors d’une écriture, chaque jour et après un changement de durée. L’espace libéré est rendu au système : le fichier rétrécit après une purge, par exemple quand la durée de conservation est réduite. À 1 000 ms, une journée représente environ 86 400 lignes, soit environ 4 Mo ; à 250 ms, environ 345 600 lignes. Désactiver l’historique arrête les nouvelles mesures sans supprimer la base existante. Pour sauvegarder la base, quitter MiniDébit puis copier `traffic.sqlite`.
 
-Pour lancer MiniDébit à l’ouverture de session Windows, placer un raccourci vers l’exécutable dans le dossier ouvert par **Win+R → shell:startup**. Conserver **Afficher le widget** coché pour le voir immédiatement ; décocher pour un lancement discret. Aucune entrée de démarrage n’est ajoutée automatiquement.
+Pour lancer MiniDébit à l’ouverture de session Windows, cocher **Général → Démarrage → Lancer MiniDébit avec Windows**, puis enregistrer. Conserver **Afficher le widget** coché pour le voir immédiatement ; décocher pour un lancement discret. La case inscrit l’exécutable dans les programmes de démarrage de l’utilisateur courant (clé `Run` du registre), sans droit administrateur ; la décocher retire l’inscription. Rien n’est inscrit tant que la case n’est pas cochée. Elle reflète l’état réel : elle apparaît décochée si l’exécutable a été déplacé depuis, ou si MiniDébit a été désactivé dans **Paramètres Windows → Applications → Démarrage** ; la recocher corrige les deux cas.
 
 <a id="consommation"></a>
 
@@ -236,7 +237,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 La compilation utilise le SDK 10.0.401 (ou un correctif compatible). Aucune bibliothèque NuGet externe n’est utilisée par le programme ; seuls les paquets du runtime .NET embarqué dans l’exécutable sont téléchargés depuis nuget.org s’ils ne sont pas déjà en cache. `MiniDebit.slnx` contient le programme et les tests. `build.ps1` conserve son état de compilation dans `artifacts\build-home`, vide le dossier `dist` puis y publie un exécutable unique, autonome et compressé : `dist\MiniDebit.exe`.
 
-Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, conversion d’une base de l’ancien format, écriture à la fermeture et erreur de stockage. Pour la reprise du graphique, ils vérifient la relecture des mesures récentes d’une carte et la détection des interruptions. Pour la consommation, ils vérifient le découpage en heures et en jours, les totaux et les pics lus dans la base, l’export CSV et la lecture d’une base absente, illisible ou encore à l’ancien format.
+Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, conversion d’une base de l’ancien format, écriture à la fermeture et erreur de stockage. Ils vérifient l’inscription au démarrage de Windows sur des clés de registre jetables, jamais sur la vraie. Pour la reprise du graphique, ils vérifient la relecture des mesures récentes d’une carte et la détection des interruptions. Pour la consommation, ils vérifient le découpage en heures et en jours, les totaux et les pics lus dans la base, l’export CSV et la lecture d’une base absente, illisible ou encore à l’ancien format.
 
 `scripts\verifier-migration-base.py` contrôle la conversion sur une copie d’une vraie base de l’ancien format, comparée ligne à ligne à l’original ; la base d’origine est seulement lue. `scripts\regenerer-captures.ps1` refait les captures des paramètres et de la consommation de ce guide.
 

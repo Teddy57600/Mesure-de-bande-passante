@@ -420,6 +420,34 @@ Check(HistoryReader.Recent(usageLegacyPath, "{A}", usageNow.AddHours(-2), 100) i
 Check(!recent[2].FollowsGap(recent[1]) && recent[1].FollowsGap(recent[0]) && new Sample(recentNow, 0, 0).FollowsGap(recent[2]) &&
     !new Sample(recentNow, 5, 5, 3600).FollowsGap(new Sample(recentNow.AddHours(-1), 1, 1, 1)),
     "Une interruption des mesures est reconnue ; une longue mesure après une veille ne l’est pas");
+// "Start with Windows", on throwaway registry keys: the real Run key is never touched.
+var startupRoot = $@"Software\MiniDebit.Tests\{Guid.NewGuid():N}";
+try
+{
+    var startupEntry = new StartupRegistration(startupRoot + @"\Run", startupRoot + @"\Approved", "MiniDebit", @"C:\Dossier test\MiniDebit.exe");
+    bool startupBefore = startupEntry.Enabled;
+    startupEntry.Set(true);
+    using (var startupKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(startupRoot + @"\Run"))
+        Check(!startupBefore && startupEntry.Enabled && (string?)startupKey!.GetValue("MiniDebit") == "\"C:\\Dossier test\\MiniDebit.exe\"",
+            "Lancer avec Windows inscrit le programme, chemin entre guillemets, pour l’utilisateur courant");
+    Check(!new StartupRegistration(startupRoot + @"\Run", startupRoot + @"\Approved", "MiniDebit", @"D:\Ailleurs\MiniDebit.exe").Enabled &&
+        new StartupRegistration(startupRoot + @"\Run", startupRoot + @"\Approved", "MiniDebit", @"c:\dossier TEST\minidebit.exe").Enabled,
+        "L’inscription d’une copie rangée ailleurs ne compte pas pour ce programme");
+    using (var startupApproved = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(startupRoot + @"\Approved"))
+        startupApproved.SetValue("MiniDebit", new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 });
+    bool startupSwitchedOff = !startupEntry.Enabled;
+    startupEntry.Set(true);
+    Check(startupSwitchedOff && startupEntry.Enabled, "Une désactivation faite dans Windows est reconnue, puis levée en recochant la case");
+    startupEntry.Set(false);
+    startupEntry.Set(false);
+    Check(!startupEntry.Enabled, "Décocher retire l’inscription, sans erreur si elle n’existe plus");
+}
+finally
+{
+    Microsoft.Win32.Registry.CurrentUser.DeleteSubKeyTree(startupRoot, false);
+    try { Microsoft.Win32.Registry.CurrentUser.DeleteSubKey(@"Software\MiniDebit.Tests", false); }
+    catch (InvalidOperationException) { } // Another test run still uses its own subkey.
+}
 Console.WriteLine($"\n{count} vérifications réussies.");
 
 static class MovingProbe
