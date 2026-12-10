@@ -12,6 +12,8 @@ mod settings_window;
 mod smoother;
 mod surface;
 mod units;
+mod usage;
+mod usage_window;
 mod widget;
 
 use settings::Settings;
@@ -46,6 +48,10 @@ fn single_instance() -> Option<(HANDLE, HANDLE)> {
     }
 }
 
+fn retention(settings: &Settings) -> usage_window::Retention {
+    usage_window::Retention { enabled: settings.storage.enabled, days: settings.storage.retention_days }
+}
+
 fn run() -> i32 {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let has = |name: &str| arguments.iter().any(|a| a == name);
@@ -69,6 +75,20 @@ fn run() -> i32 {
         return settings_window::run_capture(&settings, tab, path, r"%LOCALAPPDATA%\MiniDebit\traffic.sqlite");
     }
 
+    // Capture de la fenêtre Consommation, seule : données d'exemple, ou la base donnée par --history-db.
+    if let Some(path) = argument(&arguments, "--capture-usage") {
+        let settings = argument(&arguments, "--diagnostic-settings").map_or_else(Settings::create_defaults, |path| Settings::load(&path));
+        let (source, retention) = match argument(&arguments, "--history-db") {
+            Some(database) => (usage_window::Source::Database(database), retention(&settings)),
+            // Les données d'exemple remplissent toutes les périodes.
+            None => (usage_window::Source::Demo, usage_window::Retention { enabled: true, days: 90 }),
+        };
+        let named = arguments.iter().position(|a| a == "--usage-view").and_then(|at| arguments.get(at + 1));
+        let view = named.and_then(|name| usage::View::named(name)).unwrap_or(usage::View::Month);
+        let Some(_graphics) = gdip::Session::start() else { return 1 };
+        return usage_window::run_capture(&settings, source, retention, view, path);
+    }
+
     let instance = if diagnostic { None } else { Some(single_instance()) };
     let handles = match instance {
         Some(None) => return 0,
@@ -89,12 +109,15 @@ fn run() -> i32 {
         }
     }
 
+    let history_retention = if diagnostic { retention(&settings) } else { retention(&Settings::load(&settings::csharp_settings_path())) };
     let code = {
         let Some(_graphics) = gdip::Session::start() else { return 1 };
         widget::run(widget::Options {
             settings,
             settings_path,
             diagnostic,
+            // La version C# enregistre seule : ses réglages disent ce que la base contient.
+            history_retention,
             // Un diagnostic ne lit jamais l'historique de l'utilisateur : seulement une base donnée pour l'essai.
             history_path: if diagnostic { argument(&arguments, "--history-db") } else { Some(settings::csharp_history_path()) },
             capture,

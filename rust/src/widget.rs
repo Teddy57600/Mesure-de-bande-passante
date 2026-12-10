@@ -11,6 +11,7 @@ use crate::settings::Settings;
 use crate::smoother::RateSmoother;
 use crate::surface::Surface;
 use crate::units;
+use crate::usage_window::{self, Retention, Source};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -26,8 +27,8 @@ use windows::Win32::UI::Controls::{
     TTM_SETMAXTIPWIDTH, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_OEM_COMMA,
-    VK_RETURN,
+    GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F5, VK_LEFT, VK_OEM_COMMA,
+    VK_RETURN, VK_RIGHT,
 };
 use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -47,6 +48,7 @@ const MENU_ON_TOP: usize = 2;
 const MENU_RESET: usize = 3;
 const MENU_QUIT: usize = 4;
 const MENU_SETTINGS: usize = 5;
+const MENU_USAGE: usize = 6;
 
 const MINIMUM_SIZE: (f32, f32) = (270.0, 145.0);
 const MAXIMUM_SIZE: (f32, f32) = (1000.0, 600.0);
@@ -62,6 +64,7 @@ pub struct Options {
     pub diagnostic: bool,
     /// Base SQLite dont le graphique reprend les mesures, en lecture seule ; absente : pas de reprise.
     pub history_path: Option<PathBuf>,
+    pub history_retention: Retention,
     pub capture: Option<PathBuf>,
     pub capture_hover: Option<PathBuf>,
     pub report: Option<PathBuf>,
@@ -81,6 +84,7 @@ enum Action {
     Show,
     Close,
     Settings,
+    Usage,
     Drag(POINT),
     BeginResize,
     EndResize,
@@ -99,6 +103,7 @@ struct App {
     displayed_adapter: String,
     history: VecDeque<Sample>,
     history_path: Option<PathBuf>,
+    history_retention: Retention,
     /// Seule la dernière lecture demandée est fusionnée.
     restore_ticket: usize,
     restored_samples: usize,
@@ -707,7 +712,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
     add(MF_SEPARATOR, 0, "");
     add(MF_STRING, MENU_TOGGLE, if visible { "Masquer" } else { "Afficher" });
     add(MF_STRING, MENU_SETTINGS, "Paramètres…");
-    add(MF_STRING | MF_GRAYED, 0, "Consommation… (à venir)");
+    add(MF_STRING, MENU_USAGE, "Consommation…");
     add(MF_STRING | if on_top { MF_CHECKED } else { MF_UNCHECKED }, MENU_ON_TOP, "Toujours au premier plan");
     add(MF_STRING, MENU_RESET, "Remettre les compteurs à zéro");
     add(MF_STRING | MF_GRAYED, 0, "Exporter le graphique en CSV… (à venir)");
@@ -741,6 +746,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
         }
         MENU_QUIT => Action::Close,
         MENU_SETTINGS => Action::Settings,
+        MENU_USAGE => Action::Usage,
         _ => Action::None,
     };
     perform(hwnd, action);
@@ -773,6 +779,16 @@ fn perform(hwnd: HWND, action: Action) {
             if let Some((settings, beside, activate, history)) = request {
                 let history = history.map_or_else(|| "(aucune : diagnostic sans --history-db)".to_string(), |path| path.display().to_string());
                 crate::settings_window::open(Some(hwnd), &settings, beside, activate, &history);
+            }
+        }
+        Action::Usage => {
+            // À côté du widget s'il est visible ; un diagnostic ne prend pas le focus et ne lit que la base donnée.
+            let request = with_app(|app| {
+                let source = app.history_path.clone().map_or_else(|| Source::Unavailable("aucune base (diagnostic sans --history-db)".into()), Source::Database);
+                (app.settings.clone(), source, app.history_retention, app.visible().then(|| window_bounds(hwnd)), !app.options.enabled)
+            });
+            if let Some((settings, source, retention, beside, activate)) = request {
+                usage_window::open(&settings, source, retention, beside, activate);
             }
         }
         Action::Drag(pointer) => unsafe {
@@ -844,6 +860,7 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
 
     // Avant le contrôle des paramètres, qui change de carte.
     let restore_checks = restore_check();
+    let usage_checks = usage_check(hwnd);
     let settings_checks = settings_check(hwnd, path);
 
     send(WM_KEYDOWN, VK_ESCAPE.0 as usize, 0);
@@ -865,6 +882,7 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
         ("EscapeHides", escape_hides),
     ];
     checks.extend(restore_checks);
+    checks.extend(usage_checks);
     checks.extend(settings_checks);
     let passed = checks.iter().all(|(_, ok)| *ok);
     let report: serde_json::Map<String, serde_json::Value> =
@@ -873,6 +891,46 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
         let _ = std::fs::create_dir_all(folder);
     }
     serde_json::to_string_pretty(&report).is_ok_and(|json| std::fs::write(path, json).is_ok()) && passed
+}
+
+/// Contrôle interne de la fenêtre Consommation : ouverte comme par le menu, pilotée par les
+/// messages qu'émettraient la souris et le clavier. Sans `--history-db`, elle n'a rien à lire.
+fn usage_check(hwnd: HWND) -> Vec<(&'static str, bool)> {
+    use crate::usage::View;
+    let send = |window: HWND, message: u32, wparam: usize, lparam: isize| unsafe { SendMessageW(window, message, Some(WPARAM(wparam)), Some(LPARAM(lparam))) };
+    let pack = |(x, y): (i32, i32)| ((y as u16 as u32) << 16 | x as u16 as u32) as isize;
+    let state = |wait: u32| usage_window::probe(wait).map(|probe| (probe.ready, probe.view, probe.bars));
+    perform(hwnd, Action::Usage);
+    let Some(window) = usage_window::handle() else { return vec![("UsageOpen", false)] };
+    let mut checks = vec![("UsageOpen", unsafe { IsWindowVisible(window) }.as_bool())];
+    let (placed, widget) = (window_bounds(window), window_bounds(hwnd));
+    let inside = crate::screen::working_areas(widget).iter().any(|area| area.contains(&placed));
+    checks.push(("UsageBesideWidget", inside && placed.overlap(&widget) == 0));
+    perform(hwnd, Action::Usage);
+    checks.push(("UsageSingleWindow", usage_window::handle() == Some(window)));
+    checks.push(("UsageOpensOnSevenDays", state(3000) == Some((true, View::Week, 7))));
+    let has_history = with_app(|app| app.history_path.is_some()).unwrap_or(false);
+    let read = usage_window::probe(0).is_some_and(|probe| if has_history { probe.samples > 0 && !probe.failed } else { probe.samples == 0 && probe.failed });
+    checks.push((if has_history { "UsageReadsHistory" } else { "UsageNothingReadWithoutDatabase" }, read));
+    send(window, WM_KEYDOWN, VK_RIGHT.0 as usize, 0);
+    checks.push(("UsageRightArrowNextPeriod", state(3000) == Some((true, View::Month, 30))));
+    send(window, WM_KEYDOWN, VK_LEFT.0 as usize, 0);
+    checks.push(("UsageLeftArrowPreviousPeriod", state(3000) == Some((true, View::Week, 7))));
+    if let Some(pill) = usage_window::target(Some(0), 0) {
+        send(window, WM_LBUTTONDOWN, 1, pack(pill));
+    }
+    checks.push(("UsagePeriodClick", state(3000) == Some((true, View::Day, 24))));
+    if let Some(bar) = usage_window::target(None, 2) {
+        send(window, WM_MOUSEMOVE, 0, pack(bar));
+    }
+    checks.push(("UsageBarHover", usage_window::probe(0).is_some_and(|probe| probe.hover_bar == 21)));
+    send(window, WM_MOUSELEAVE, 0, 0);
+    checks.push(("UsageHoverClearedOnLeave", usage_window::probe(0).is_some_and(|probe| probe.hover_bar == -1)));
+    send(window, WM_KEYDOWN, VK_F5.0 as usize, 0);
+    checks.push(("UsageRefreshKey", state(3000) == Some((true, View::Day, 24))));
+    send(window, WM_KEYDOWN, VK_ESCAPE.0 as usize, 0);
+    checks.push(("UsageEscapeCloses", usage_window::handle().is_none()));
+    checks
 }
 
 /// Contrôle interne de la reprise du graphique, seulement avec une base donnée par `--history-db` :
@@ -1073,6 +1131,9 @@ pub fn apply_settings(settings: Settings) {
         let _ = SetWindowPos(hwnd, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         SetTimer(Some(hwnd), TIMER_MEASURE, interval, None);
     }
+    if let Some(settings) = with_app(|app| app.settings.clone()) {
+        usage_window::apply_settings(&settings);
+    }
     let error = with_app(|app| {
         app.update_tray_tip();
         app.refresh_tooltip();
@@ -1163,6 +1224,8 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             return LRESULT(0);
         }
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => Some(Action::Hide),
+        // Ctrl+H ouvre la fenêtre Consommation.
+        WM_KEYDOWN if wparam.0 == 'H' as usize && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => Some(Action::Usage),
         // Ctrl+, ouvre les paramètres.
         WM_KEYDOWN if wparam.0 == VK_OEM_COMMA.0 as usize && unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0 => Some(Action::Settings),
         WM_MOVING => {
@@ -1212,6 +1275,7 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             return LRESULT(0);
         }
         WM_CLOSE => {
+            usage_window::close();
             let error = with_app(|app| {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_MEASURE);
@@ -1253,7 +1317,7 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
 
 /// Ouvre le widget et traite ses messages jusqu'à sa fermeture ; renvoie le code de sortie.
 pub fn run(options: Options) -> i32 {
-    let Options { mut settings, settings_path, diagnostic, history_path, capture, capture_hover, report, self_check, demo_chart, long_benchmark, activation } =
+    let Options { mut settings, settings_path, diagnostic, history_path, history_retention, capture, capture_hover, report, self_check, demo_chart, long_benchmark, activation } =
         options;
     settings.normalize();
     unsafe {
@@ -1324,6 +1388,7 @@ pub fn run(options: Options) -> i32 {
             displayed_adapter: String::new(),
             history: VecDeque::new(),
             history_path,
+            history_retention,
             restore_ticket: 0,
             restored_samples: 0,
             restored: channel(),

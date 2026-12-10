@@ -51,14 +51,14 @@ pub struct Scene<'a> {
     pub height: f32,
 }
 
-struct Palette {
-    foreground: Rgb,
-    muted: Rgb,
+pub struct Palette {
+    pub foreground: Rgb,
+    pub muted: Rgb,
     grid: Rgb,
 }
 
 impl Palette {
-    fn new(dark: bool) -> Palette {
+    pub fn new(dark: bool) -> Palette {
         if dark {
             Palette { foreground: Rgb::new(233, 240, 250), muted: Rgb::new(145, 161, 184), grid: Rgb::new(42, 53, 70) }
         } else {
@@ -76,7 +76,7 @@ fn bottom(r: &RectF) -> f32 {
 }
 
 /// Style de trait des réglages : 0 continu, 1 pointillé, 2 tirets.
-fn dash(style: i32) -> i32 {
+pub fn dash(style: i32) -> i32 {
     match style {
         1 => gdip::DASH_DOT,
         2 => gdip::DASH_DASH,
@@ -373,7 +373,7 @@ fn fitted_text(g: &Graphics, value: &str, font: &Font, color: Rgb, bounds: RectF
     g.restore(state);
 }
 
-fn frame(g: &Graphics, bounds: RectF, settings: &Settings) {
+pub fn frame(g: &Graphics, bounds: RectF, settings: &Settings) {
     let frame = &settings.frame;
     if !frame.enabled {
         return;

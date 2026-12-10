@@ -277,19 +277,19 @@ La capture utilise des données de démonstration.
 
 La version Rust s’appuie directement sur l’API Windows (crate [`windows`](https://crates.io/crates/windows)) et dessine avec GDI+, sans bibliothèque d’interface intermédiaire. La mise en page est celle de la version C# ; les angles de la fenêtre sont lissés.
 
-| | Version C# 1.2.8 | Version Rust 2.0.0-alpha.3 |
+| | Version C# 1.2.8 | Version Rust 2.0.0-alpha.4 |
 |---|---|---|
-| Exécutable | `dist\MiniDebit.exe`, environ 52 Mo | `rust\dist\MiniDebitRust.exe`, environ 0,6 Mo |
+| Exécutable | `dist\MiniDebit.exe`, environ 52 Mo | `rust\dist\MiniDebitRust.exe`, environ 0,7 Mo |
 | Mémoire privée | environ 21 Mio | environ 3,5 Mio |
 | Mémoire de travail | environ 78 Mio | environ 20 Mio |
 | Processeur | environ 1,4 % d’un cœur | environ 0,2 % d’un cœur |
 
-Ces valeurs viennent du diagnostic de 32 secondes (`--smoke-report`) lancé sur le même PC, avec le profil livré et une mesure par seconde ; la version C# y recherche en plus l’IPv4 publique. Elles varient selon l’ordinateur et le trafic : sur six essais de la version Rust, le processeur est resté entre 0 et 0,3 % d’un cœur, sauf un essai à 1,3 % ; la version C# n’a été mesurée qu’une fois. Ces essais datent de la 2.0.0-alpha.1 ; trois essais de la 2.0.0-alpha.3, sans lecture de l’historique, donnent 3,4 à 3,5 Mio, 19,3 à 19,4 Mio et 0,05 à 0,7 % d’un cœur.
+Ces valeurs viennent du diagnostic de 32 secondes (`--smoke-report`) lancé sur le même PC, avec le profil livré et une mesure par seconde ; la version C# y recherche en plus l’IPv4 publique. Elles varient selon l’ordinateur et le trafic : sur six essais de la version Rust, le processeur est resté entre 0 et 0,3 % d’un cœur, sauf un essai à 1,3 % ; la version C# n’a été mesurée qu’une fois. Ces essais datent de la 2.0.0-alpha.1 ; trois essais de la 2.0.0-alpha.3, sans lecture de l’historique, donnent 3,4 à 3,5 Mio, 19,3 à 19,4 Mio et 0,05 à 0,7 % d’un cœur ; un essai de la 2.0.0-alpha.4 donne 3,5 Mio, 19,4 Mio et 0,2 % d’un cœur.
 
 | | Fonctions |
 |---|---|
-| ✅ **Déjà reprises** | Mesure par carte (automatique, carte précise ou cumul), graphique réception / envoi avec maximum et moyenne, lissage des débits, apparence lue dans les réglages (thème, couleurs, polices, grille, cadre, bandeau compact, opacité), fenêtre des paramètres à six onglets avec aperçus, appliquée au widget dès l’enregistrement, bandeau au survol, déplacement avec accrochage aux bords, redimensionnement par le coin inférieur droit, icône de notification et menu, infobulle, instance unique, reprise du graphique depuis l’historique de la version C# (lecture seule). |
-| ⏳ **Pas encore** | Enregistrement de l’historique SQLite, fenêtre Consommation, IPv4 publique, export CSV, lancement avec Windows. |
+| ✅ **Déjà reprises** | Mesure par carte (automatique, carte précise ou cumul), graphique réception / envoi avec maximum et moyenne, lissage des débits, apparence lue dans les réglages (thème, couleurs, polices, grille, cadre, bandeau compact, opacité), fenêtre des paramètres à six onglets avec aperçus, appliquée au widget dès l’enregistrement, bandeau au survol, déplacement avec accrochage aux bords, redimensionnement par le coin inférieur droit, icône de notification et menu, infobulle, instance unique, reprise du graphique et fenêtre Consommation depuis l’historique de la version C# (lecture seule). |
+| ⏳ **Pas encore** | Enregistrement de l’historique SQLite, IPv4 publique, export CSV du graphique, lancement avec Windows. |
 
 - Les deux versions peuvent fonctionner en même temps : chacune a sa propre instance unique.
 - Les réglages de la version Rust sont dans `%LOCALAPPDATA%\MiniDebitRust\settings.json`, au même format que ceux de la version C#. Au premier lancement, elle reprend ceux de la version C# s’ils existent, sauf la position ; le fichier de la version C# est seulement lu, jamais modifié.
@@ -309,6 +309,23 @@ La capture vient d’une base d’essai : les mesures reprises à gauche, avec u
 - SQLite est celui de Windows (`winsqlite3.dll`), comme pour la version C# : rien n’est embarqué.
 - La reprise n’a de contenu récent que si la version C# enregistre l’historique pour la même carte ; la version Rust seule ne retrouve pas ses propres mesures après un relancement.
 
+### Consommation
+
+![Fenêtre Consommation de la version Rust](docs/usage-rust.png)
+
+La capture utilise des données de démonstration, les mêmes que celles de la version C#.
+
+**Clic droit → Consommation…**, ou <kbd>Ctrl</kbd> + <kbd>H</kbd> lorsque le widget est actif, ouvre la même fenêtre que dans la version C# : trois cartes (aujourd’hui, 7 et 30 derniers jours), quatre périodes (24 h, 7 j, 30 j, 90 j), barres empilées réception / envoi, détail au survol d’une barre, « Exporter CSV », touches <kbd>←</kbd> <kbd>→</kbd> <kbd>F5</kbd> <kbd>Échap</kbd>, déplacement par glisser, ouverture à côté du widget, une seule fenêtre à la fois. Elle suit le thème, les couleurs, la grille et le cadre du widget, y compris après un enregistrement des paramètres.
+
+- Les volumes viennent de la base de la version C#, lue en arrière-plan par la même connexion en lecture seule que la reprise du graphique ; ils sont actualisés toutes les 30 secondes. Sur une copie de la base réelle (environ 480 000 mesures sur 7 jours), les 33 requêtes de la vue 30 j ont pris 0,35 seconde.
+- Les heures et les jours sont ceux du calendrier local, changement d’heure compris ; les noms de jours et de mois sont ceux de la langue de Windows.
+
+Écarts avec la version C# :
+
+- Le sous-titre précise que l’historique est celui de la version C#, lu en lecture seule. La durée de conservation affichée et la mention « N J CONSERVÉS » des cartes viennent des réglages de la version C#, seule à enregistrer, et non de ceux de la version Rust.
+- Les angles de la fenêtre sont lissés, comme ceux du widget.
+- Une base absente donne une fenêtre vide (« Aucune mesure enregistrée sur cette période »), sans créer de fichier.
+
 ### Fenêtre des paramètres
 
 ![Fenêtre des paramètres de la version Rust, onglet Général](docs/settings-rust.png)
@@ -326,7 +343,7 @@ Elle s’ouvre comme dans la version C# : roue dentée du bandeau, double-clic s
 - La fenêtre ne bloque pas le widget pendant qu’elle est ouverte ; une seconde demande ramène la fenêtre déjà ouverte.
 - Elle garde l’échelle de l’écran où elle s’ouvre : la déplacer vers un écran réglé à une autre échelle ne la redimensionne pas.
 
-Les tests et le diagnostic vérifient les calculs, la lecture réelle des cartes Windows, le rendu, l’affichage du bandeau au survol, l’accrochage aux bords et l’instance unique. Pour la fenêtre des paramètres, ils vérifient les six onglets sur capture (réglages par défaut et réglages d’essai en thème sombre) et, par les messages qu’émettraient les contrôles : l’ouverture à côté du widget, l’enregistrement appliqué au widget, l’annulation, les touches <kbd>Entrée</kbd> et <kbd>Échap</kbd>, une saisie illisible ou hors limites et le bouton « Rétablir le cadre par défaut ». Pour l’historique, ils vérifient sur des bases jetables aux formats 1 et 2 : la lecture filtrée sur la carte, le refus de toute écriture par la connexion, la base absente ou illisible, la lecture pendant une écriture en cours, puis avec l’exécutable publié la reprise au lancement (sur capture), à l’allongement de la période et au changement de carte, l’absence de reprise après une remise à zéro, et le fait que la base lue reste identique à l’octet près ; le même essai passe sur une copie de la base réelle. Restent à confirmer à l’usage : les gestes réels à la souris (déplacement, redimensionnement), la reprise du graphique sur le widget lancé normalement, le menu de l’icône de notification, l’infobulle, les écrans réglés à plus de 100 % et, dans la fenêtre des paramètres, les sélecteurs de couleur et de police, les flèches des champs numériques et la navigation au clavier (<kbd>Tab</kbd>).
+Les tests et le diagnostic vérifient les calculs, la lecture réelle des cartes Windows, le rendu, l’affichage du bandeau au survol, l’accrochage aux bords et l’instance unique. Pour la fenêtre des paramètres, ils vérifient les six onglets sur capture (réglages par défaut et réglages d’essai en thème sombre) et, par les messages qu’émettraient les contrôles : l’ouverture à côté du widget, l’enregistrement appliqué au widget, l’annulation, les touches <kbd>Entrée</kbd> et <kbd>Échap</kbd>, une saisie illisible ou hors limites et le bouton « Rétablir le cadre par défaut ». Pour l’historique, ils vérifient sur des bases jetables aux formats 1 et 2 : la lecture filtrée sur la carte, le refus de toute écriture par la connexion, la base absente ou illisible, la lecture pendant une écriture en cours, puis avec l’exécutable publié la reprise au lancement (sur capture), à l’allongement de la période et au changement de carte, l’absence de reprise après une remise à zéro, et le fait que la base lue reste identique à l’octet près ; le même essai passe sur une copie de la base réelle. Pour la fenêtre Consommation, ils vérifient le découpage en heures et en jours (changement d’heure compris), les totaux lus dans les deux formats de base, l’échelle, le fichier CSV, les quatre périodes sur capture (données de démonstration, thème sombre, bases jetables, copie de la base réelle) et, par les messages qu’émettraient la souris et le clavier : l’ouverture à côté du widget, la fenêtre unique, le changement de période au clavier et au clic, le survol d’une barre, <kbd>F5</kbd> et <kbd>Échap</kbd>. Un essai réel de la 2.0.0-alpha.3 (widget, paramètres, reprise du graphique à côté de la version C#) n’a révélé aucun défaut. Restent à confirmer à l’usage : les écrans réglés à plus de 100 % et, dans la fenêtre Consommation, les gestes réels (glisser, <kbd>Ctrl</kbd> + <kbd>H</kbd>, menu), la boîte d’enregistrement de « Exporter CSV » et l’actualisation automatique.
 
 Pour compiler, tester et publier, avec la chaîne Rust `x86_64-pc-windows-msvc` :
 
@@ -334,4 +351,4 @@ Pour compiler, tester et publier, avec la chaîne Rust `x86_64-pc-windows-msvc` 
 .\rust\build.ps1 -Test
 ```
 
-Le script lance les tests puis publie l’exécutable unique `rust\dist\MiniDebitRust.exe`. Il est autonome : il ne dépend ni du runtime .NET ni du redistribuable Visual C++. Le dossier `dist` de la version C# n’est pas touché. `scripts\verifier-rust.ps1` contrôle ensuite l’exécutable publié en mode diagnostic, sans écrire aucun réglage : contrôle interne du câblage, fenêtre des paramètres comprise (`--self-check`), captures du widget (`--capture`, `--capture-hover`, `--demo-chart`), captures des six onglets des paramètres (`--capture-settings`, `--capture-graph-settings`, `--capture-rate-settings`, `--capture-history-settings`, `--capture-frame-settings`, `--capture-max-settings`) mesure réelle (`--smoke-report`) et reprise du graphique depuis des bases d’essai créées par `scripts\base-essai-rust.py`. Un diagnostic ne lit jamais l’historique réel : il ne lit que la base donnée par `--history-db chemin.sqlite`, toujours en lecture seule. Avec `-CopieBaseReelle`, le script ajoute un essai sur une copie de la base réelle, faite par l’API de sauvegarde de SQLite puis supprimée. Comme pour la version C#, `--diagnostic-settings chemin.json` et `--compact` permettent d’essayer d’autres réglages.
+Le script lance les tests puis publie l’exécutable unique `rust\dist\MiniDebitRust.exe`. Il est autonome : il ne dépend ni du runtime .NET ni du redistribuable Visual C++. Le dossier `dist` de la version C# n’est pas touché. `scripts\verifier-rust.ps1` contrôle ensuite l’exécutable publié en mode diagnostic, sans écrire aucun réglage : contrôle interne du câblage, fenêtre des paramètres comprise (`--self-check`), captures du widget (`--capture`, `--capture-hover`, `--demo-chart`), captures des six onglets des paramètres (`--capture-settings`, `--capture-graph-settings`, `--capture-rate-settings`, `--capture-history-settings`, `--capture-frame-settings`, `--capture-max-settings`) captures de la fenêtre Consommation (`--capture-usage chemin.png`, `--usage-view day|week|month|quarter`, données de démonstration ou base donnée par `--history-db`), mesure réelle (`--smoke-report`) et reprise du graphique depuis des bases d’essai créées par `scripts\base-essai-rust.py`. Un diagnostic ne lit jamais l’historique réel : il ne lit que la base donnée par `--history-db chemin.sqlite`, toujours en lecture seule. Avec `-CopieBaseReelle`, le script ajoute un essai sur une copie de la base réelle, faite par l’API de sauvegarde de SQLite puis supprimée. Comme pour la version C#, `--diagnostic-settings chemin.json` et `--compact` permettent d’essayer d’autres réglages.

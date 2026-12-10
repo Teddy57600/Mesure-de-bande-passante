@@ -6,6 +6,9 @@
 #   widget-apres-parametres.png   widget après l'enregistrement fait par le contrôle interne
 #   widget-demo*.png        captures sur données de démonstration, sans et avec le bandeau du survol
 #   parametres-*.png        les six onglets de la fenêtre des paramètres (réglages par défaut)
+#   consommation-*.png     fenêtre Consommation sur données de démonstration : 24 h, 7 j, 30 j, 90 j, thème sombre
+#   consommation-format*.png, consommation-copie.png   la même fenêtre lisant une base jetable, ou la copie
+#                           de la base réelle ; le fichier .txt voisin donne le nombre de mesures lues
 #   reglages-sombre.json, widget-sombre.png, parametres-sombre-*.png   réglages d'essai relus par l'exécutable
 #   smoke.json, widget-reel.png   mesure réelle de 32 s : carte, volumes, mémoire, processeur
 #   reprise-format2.*, reprise-format1.*   reprise du graphique depuis une base jetable (créée par
@@ -61,6 +64,15 @@ foreach ($option in $tabs.Keys) {
 }
 "Paramètres : $($tabs.Count) onglets capturés dans $results\parametres-*.png"
 
+# Fenêtre Consommation, seule, sur données de démonstration : une capture par période.
+foreach ($view in 'day', 'week', 'month', 'quarter') {
+    $image = "$results\consommation-$view.png"
+    Remove-Item $image -ErrorAction SilentlyContinue
+    Invoke-Diagnostic @('--capture-usage', "`"$image`"", '--usage-view', $view) 20
+    Test-Capture $image
+}
+"Consommation : 4 périodes capturées dans $results\consommation-*.png"
+
 # Réglages d'essai (thème sombre, couleurs, cadre épais en tirets, bits/s) : le widget et la fenêtre
 # des paramètres doivent les montrer. Le fichier reste dans resultats ; rien d'autre n'est écrit.
 $dark = "$results\reglages-sombre.json"
@@ -73,6 +85,7 @@ $dark = "$results\reglages-sombre.json"
 } | ConvertTo-Json -Depth 4 | Set-Content $dark -Encoding utf8
 foreach ($capture in @(
         @('--capture', 'widget-sombre.png', '--demo-chart'),
+        @('--capture-usage', 'consommation-sombre.png'),
         @('--capture-graph-settings', 'parametres-sombre-graphique.png'),
         @('--capture-rate-settings', 'parametres-sombre-debits.png'),
         @('--capture-frame-settings', 'parametres-sombre-cadre.png'),
@@ -103,6 +116,19 @@ if ($writes.Count -gt 0) { throw "Instruction d'écriture SQL dans l'exécutable
 # Reprise du graphique : l'exécutable lit une base donnée par --history-db, sans la modifier.
 function Get-FolderState([string]$Folder) {
     Get-ChildItem $Folder | Sort-Object Name | ForEach-Object { "$($_.Name)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)|$((Get-FileHash $_.FullName).Hash)" }
+}
+# Fenêtre Consommation lisant une base : renvoie le nombre de mesures lues sur la période.
+function Test-Usage([string]$Name, [string]$Database, [string]$View) {
+    $folder = Split-Path $Database
+    $before = Get-FolderState $folder
+    $image = "$results\$Name.png"
+    Remove-Item $image, "$image.txt" -ErrorAction SilentlyContinue
+    Invoke-Diagnostic @('--capture-usage', "`"$image`"", '--usage-view', $View, '--history-db', "`"$Database`"") 25
+    Test-Capture $image
+    if (Compare-Object $before @(Get-FolderState $folder)) { throw "$Name : la base ou son dossier a changé pendant la lecture." }
+    $note = Get-Content "$image.txt" -Raw
+    if ($note -notmatch ', (\d+) samples, .* error: none') { throw "$Name : lecture en échec ($note)." }
+    [int]$Matches[1]
 }
 function Test-Restore([string]$Name, [string]$Database, [int]$Expected) {
     $folder = Split-Path $Database
@@ -135,6 +161,11 @@ try {
         $rows = [int](& $python -I $maker creer $database --cartes $cards --format $format)
         if ($LASTEXITCODE -or $rows -le 0) { throw "Base d'essai au format $format non créée." }
         Test-Restore "reprise-format$format" $database $rows | Select-Object -First 1
+        # Consommation sur la même base : toutes les cartes sont additionnées, carte étrangère comprise.
+        $read = Test-Usage "consommation-format$format" $database 'day'
+        $expected = $rows * @($cards -split ',').Count + 276
+        if ($read -ne $expected) { throw "consommation-format$format : $read mesures lues au lieu de $expected." }
+        "consommation-format$format : $read mesures lues sur 24 h, base inchangée ; capture $results\consommation-format$format.png"
         if ($format -eq 2) {
             # Contrôle interne avec cette base : reprise au lancement, à l'allongement de la période, au
             # changement de carte ; pas de reprise sans changement ni après une remise à zéro.
@@ -145,7 +176,7 @@ try {
             $failed = @($check.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object Name)
             if ($failed.Count -gt 0 -or $null -eq $check.RestoredOnLongerPeriod) { throw "Contrôle de la reprise en échec : $($failed -join ', ')" }
             if (Compare-Object $state (Get-FolderState $folder)) { throw 'Contrôle de la reprise : la base ou son dossier a changé.' }
-            "Contrôle de la reprise : $(@($check.PSObject.Properties).Count - 1) points vérifiés, dont 7 propres à la reprise ; base inchangée."
+            "Contrôle de la reprise : $(@($check.PSObject.Properties).Count - 1) points vérifiés, dont 7 propres à la reprise ; Consommation y lit la base ; base inchangée."
         }
     }
     # Sans base donnée, un diagnostic ne lit aucun historique.
@@ -155,13 +186,17 @@ try {
     New-Item -ItemType Directory -Path $empty -Force | Out-Null
     Invoke-Diagnostic @('--capture', "`"$results\reprise-absente.png`"", '--history-db', "`"$empty\traffic.sqlite`"") 25
     if (Get-ChildItem $empty) { throw 'Une base absente a été créée.' }
-    'Base absente : démarrage sans reprise, aucun fichier créé.'
+    Invoke-Diagnostic @('--capture-usage', "`"$results\consommation-absente.png`"", '--history-db', "`"$empty\traffic.sqlite`"") 25
+    if (Get-ChildItem $empty) { throw 'Une base absente a été créée par la fenêtre Consommation.' }
+    'Base absente : démarrage sans reprise, fenêtre Consommation vide, aucun fichier créé.'
     if ($CopieBaseReelle) {
         $folder = "$work\copie"
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
         & $python -I $maker copier "$folder\traffic.sqlite" | Out-Null
         if ($LASTEXITCODE) { throw 'Copie de la base réelle impossible.' }
         Test-Restore 'reprise-copie' "$folder\traffic.sqlite" -1 | Select-Object -First 1
+        $read = Test-Usage 'consommation-copie' "$folder\traffic.sqlite" 'month'
+        "consommation-copie : $read mesures lues sur 30 j ($((Get-Content "$results\consommation-copie.png.txt" -Raw) -replace '^.*samples, ', '')), copie inchangée."
     }
 }
 finally { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }

@@ -20,6 +20,7 @@ unsafe extern "C" {
     fn sqlite3_bind_text(statement: *mut c_void, index: c_int, value: *const c_char, length: c_int, destructor: isize) -> c_int;
     fn sqlite3_step(statement: *mut c_void) -> c_int;
     fn sqlite3_finalize(statement: *mut c_void) -> c_int;
+    fn sqlite3_reset(statement: *mut c_void) -> c_int;
     fn sqlite3_errmsg(db: *mut c_void) -> *const c_char;
     fn sqlite3_column_double(statement: *mut c_void, index: c_int) -> f64;
     fn sqlite3_column_int64(statement: *mut c_void, index: c_int) -> i64;
@@ -36,6 +37,17 @@ const DONE: c_int = 101;
 const TRANSIENT: isize = -1;
 /// Attente maximale quand l'enregistreur de la version C# tient le fichier, comme ses propres lecteurs.
 const BUSY_TIMEOUT_MS: c_int = 1500;
+
+/// Totaux d'une période : volumes en octets, pics en octets par seconde, durée mesurée, nombre de mesures.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Total {
+    pub received: f64,
+    pub sent: f64,
+    pub peak_down: f64,
+    pub peak_up: f64,
+    pub seconds: f64,
+    pub samples: i64,
+}
 
 pub struct Database {
     handle: *mut c_void,
@@ -114,6 +126,63 @@ impl Database {
         })();
         unsafe { sqlite3_finalize(statement) };
         read
+    }
+}
+
+impl Database {
+    /// Totaux de chaque période `[début, fin[` (millisecondes UTC), toutes cartes confondues.
+    /// Une requête indexée courte par période : l'enregistreur C# n'est jamais bloqué longtemps.
+    pub fn usage(&self, ranges: &[(i64, i64)]) -> Result<Vec<Total>, String> {
+        // Une base pas encore convertie garde la table unique du format 1.
+        let table = if self.count(c"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='samples'")? > 0 { "samples" } else { "measurements" };
+        let sql = format!(
+            "SELECT COALESCE(SUM(received_bytes),0), COALESCE(SUM(sent_bytes),0), COALESCE(MAX(received_bytes/elapsed_seconds),0), \
+             COALESCE(MAX(sent_bytes/elapsed_seconds),0), COALESCE(SUM(elapsed_seconds),0), COUNT(*) FROM {table} \
+             WHERE timestamp_utc_ms >= ? AND timestamp_utc_ms < ?"
+        );
+        let sql = CString::new(sql).map_err(|_| "requête illisible")?;
+        let mut statement = std::ptr::null_mut();
+        self.check(unsafe { sqlite3_prepare_v2(self.handle, sql.as_ptr(), -1, &mut statement, std::ptr::null_mut()) })?;
+        let read = (|| unsafe {
+            let mut totals = Vec::with_capacity(ranges.len());
+            for &(from, to) in ranges {
+                self.check(sqlite3_bind_int64(statement, 1, from))?;
+                self.check(sqlite3_bind_int64(statement, 2, to))?;
+                let result = sqlite3_step(statement);
+                let total = if result == ROW {
+                    Total {
+                        received: sqlite3_column_double(statement, 0),
+                        sent: sqlite3_column_double(statement, 1),
+                        peak_down: sqlite3_column_double(statement, 2),
+                        peak_up: sqlite3_column_double(statement, 3),
+                        seconds: sqlite3_column_double(statement, 4),
+                        samples: sqlite3_column_int64(statement, 5),
+                    }
+                } else {
+                    Total::default()
+                };
+                sqlite3_reset(statement);
+                if result != ROW && result != DONE {
+                    self.check(result)?;
+                }
+                totals.push(total);
+            }
+            Ok(totals)
+        })();
+        unsafe { sqlite3_finalize(statement) };
+        read
+    }
+
+    fn count(&self, sql: &CStr) -> Result<i64, String> {
+        let mut statement = std::ptr::null_mut();
+        self.check(unsafe { sqlite3_prepare_v2(self.handle, sql.as_ptr(), -1, &mut statement, std::ptr::null_mut()) })?;
+        let result = unsafe { sqlite3_step(statement) };
+        let value = if result == ROW { unsafe { sqlite3_column_int64(statement, 0) } } else { 0 };
+        unsafe { sqlite3_finalize(statement) };
+        if result != ROW && result != DONE {
+            self.check(result)?;
+        }
+        Ok(value)
     }
 }
 
@@ -253,6 +322,22 @@ mod tests {
     }
 
     #[test]
+    fn totaux_par_periode_dans_les_deux_formats() {
+        let folder = Folder::new("totaux");
+        for format in [2, 1] {
+            let path = folder.0.join(format!("format{format}.sqlite"));
+            create(&path, format, &ROWS);
+            let database = Database::open_read_only(&path).unwrap();
+            // Toutes cartes confondues ; la fin de période est exclue ; la mesure sans durée ne fausse pas les pics.
+            let totals = database.usage(&[(1_000_000, 1_002_000), (1_002_000, 1_006_000), (2_000_000, 3_000_000)]).unwrap();
+            assert_eq!(totals[0], Total { received: 3_000.0, sent: 300.0, peak_down: 2_000.0, peak_up: 200.0, seconds: 2.0, samples: 2 }, "format {format}");
+            assert_eq!((totals[1].received, totals[1].sent, totals[1].seconds, totals[1].samples), (9_016_000.0, 9_005_450.0, 3.5, 4));
+            assert_eq!((totals[1].peak_down, totals[1].peak_up), (9_000_000.0, 9_000_000.0));
+            assert_eq!(totals[2], Total::default());
+        }
+    }
+
+    #[test]
     fn la_lecture_ne_modifie_rien() {
         let folder = Folder::new("lecture-seule");
         let path = folder.0.join("traffic.sqlite");
@@ -264,6 +349,7 @@ mod tests {
         {
             let database = Database::open_read_only(&path).unwrap();
             assert_eq!(database.samples(0, "{a}", 100).unwrap().len(), 4);
+            assert_eq!(database.usage(&[(0, i64::MAX)]).unwrap()[0].samples, 6);
             // Toute écriture est refusée par la connexion elle-même.
             for sql in [
                 "INSERT INTO samples(timestamp_utc_ms, source_id, elapsed_seconds, received_bytes, sent_bytes) VALUES (1, 1, 1, 1, 1)",

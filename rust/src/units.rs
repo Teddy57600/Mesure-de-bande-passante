@@ -57,6 +57,21 @@ pub fn volume_with(bytes: f64, separator: char) -> String {
     format!("{} {}", localized(fixed(value, 1), separator), units[index])
 }
 
+/// Volume sans décimale à partir de 100 (« 128 Go »), pour les cartes de la fenêtre Consommation.
+pub fn volume_compact_with(bytes: f64, separator: char) -> String {
+    let units = ["o", "Ko", "Mo", "Go", "To"];
+    let (mut value, mut index) = (bytes.max(0.0), 0);
+    while value >= 1000.0 && index < units.len() - 1 {
+        value /= 1000.0;
+        index += 1;
+    }
+    format!("{} {}", localized(fixed(value, if value >= 99.95 { 0 } else { 1 }), separator), units[index])
+}
+
+pub fn volume_compact(bytes: f64) -> String {
+    volume_compact_with(bytes, decimal_separator())
+}
+
 pub fn volume(bytes: f64) -> String {
     volume_with(bytes, decimal_separator())
 }
