@@ -15,6 +15,7 @@ public sealed class Widget : Form
     private readonly PublicIpv4 publicIpv4 = new();
     private readonly WindowDrag drag = new();
     private readonly HistoryRecorder recorder;
+    private UsageForm? usage;
     private readonly Queue<Sample> history = new();
     private readonly System.Windows.Forms.Timer timer = new();
     private readonly NotifyIcon tray;
@@ -78,17 +79,18 @@ public sealed class Widget : Form
         Icon = ownedIcon;
         menu.Items.Add("Afficher / masquer", null, (_, _) => ToggleVisibility());
         menu.Items.Add("Paramètres…", null, (_, _) => OpenSettings());
-        menu.Items.Add("Toujours au premier plan", null, (_, _) =>
+        menu.Items.Add("Consommation…", null, (_, _) => OpenUsage());
+        var onTop = (ToolStripMenuItem)menu.Items.Add("Toujours au premier plan", null, (_, _) =>
         { settings.AlwaysOnTop = !settings.AlwaysOnTop; ApplySettings(); SaveSettings(); });
         menu.Items.Add("Remettre les compteurs à zéro", null, (_, _) => ResetMeasurements());
         menu.Items.Add("Exporter le graphique en CSV…", null, (_, _) => ExportCsv());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Quitter", null, (_, _) => Close());
-        menu.Opening += (_, _) => ((ToolStripMenuItem)menu.Items[2]).Checked = settings.AlwaysOnTop;
+        menu.Opening += (_, _) => onTop.Checked = settings.AlwaysOnTop;
         ContextMenuStrip = menu;
         tray = new NotifyIcon { Icon = Icon, Text = "MiniDébit", ContextMenuStrip = menu, Visible = !diagnostic };
         tray.DoubleClick += (_, _) => { Show(); Activate(); };
-        tooltip.SetToolTip(this, "Glisser pour déplacer • coin inférieur droit pour redimensionner\nClic droit : paramètres • double-clic : paramètres");
+        tooltip.SetToolTip(this, "Glisser pour déplacer • coin inférieur droit pour redimensionner\nClic droit : paramètres, consommation • double-clic : paramètres");
         ApplySettings();
         timer.Tick += (_, _) => Tick();
         Shown += (_, _) =>
@@ -131,6 +133,7 @@ public sealed class Widget : Form
         BackColor = Background;
         UpdateShape();
         Invalidate();
+        if (usage is { IsDisposed: false }) usage.ApplySettings();
     }
 
     private void Tick()
@@ -414,6 +417,7 @@ public sealed class Widget : Form
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.Oemcomma)) { OpenSettings(); return true; }
+        if (keyData == (Keys.Control | Keys.H)) { OpenUsage(); return true; }
         if (keyData == Keys.Escape) { Hide(); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
@@ -446,6 +450,15 @@ public sealed class Widget : Form
     public void ShowFromOtherInstance() { Show(); Activate(); }
     private void ToggleVisibility() { if (Visible) Hide(); else { Show(); Activate(); } }
     private void ResetMeasurements() { monitor.Reset(); displayedRates.Reset(); history.Clear(); current = default; Tick(); }
+
+    // One window at most; it reads the history through its own read-only connection.
+    private void OpenUsage()
+    {
+        if (usage is { IsDisposed: false }) { usage.Show(); usage.Activate(); return; }
+        string path = recorder.DatabasePath;
+        usage = new UsageForm(settings, ownedIcon!, (view, now) => UsageReader.Load(path, view, now), Visible ? Bounds : null);
+        usage.Show();
+    }
 
     private void OpenSettings()
     {
@@ -494,7 +507,7 @@ public sealed class Widget : Form
     {
         if (disposing)
         {
-            timer.Dispose(); tray.Dispose(); menu.Dispose(); tooltip.Dispose();
+            timer.Dispose(); tray.Dispose(); menu.Dispose(); tooltip.Dispose(); usage?.Dispose();
             recorder.Dispose();
             publicIpv4.Dispose();
             titleFont.Dispose(); smallFont.Dispose(); rateFont.Dispose(); labelFont.Dispose(); arrowFont.Dispose(); ownedIcon?.Dispose();

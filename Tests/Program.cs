@@ -350,6 +350,55 @@ using (var failed = new HistoryRecorder(directory))
     failed.Dispose();
     Check(failed.Error is not null, "Une erreur de stockage est signalée sans arrêter les mesures");
 }
+// Usage window: periods, totals read from the history, export.
+var usageNow = new DateTimeOffset(DateTime.SpecifyKind(new DateTime(2026, 6, 15, 14, 37, 0), DateTimeKind.Local));
+var usageDay = usageNow.LocalDateTime.Date;
+var usageHours = UsageReader.Ranges(UsageView.Day, usageNow);
+Check(usageHours.Length == 24 && usageHours[^1].Start.LocalDateTime == usageDay.AddHours(14) && usageHours[^1].End > usageNow &&
+    usageHours[0].Start == usageHours[^1].Start.AddHours(-23) && Enumerable.Range(1, 23).All(i => usageHours[i].Start == usageHours[i - 1].End),
+    "La vue 24 h découpe en heures entières et jointives, l’heure en cours comprise");
+var usageDays = UsageReader.Ranges(UsageView.Month, usageNow);
+Check(usageDays.Length == 30 && usageDays[^1].Start.LocalDateTime == usageDay && usageDays[0].Start.LocalDateTime == usageDay.AddDays(-29) &&
+    Enumerable.Range(1, 29).All(i => usageDays[i].Start == usageDays[i - 1].End) && UsageReader.Ranges(UsageView.Quarter, usageNow).Length == 90,
+    "Les vues en jours suivent les jours du calendrier local, aujourd’hui compris");
+Check(UsageReader.AxisCeiling(5e9) == 6e9 && UsageReader.AxisCeiling(0) == 1200 && UsageReader.AxisCeiling(2.2e6) == 2.4e6 &&
+    Units.Volume(198e6, true) == "198 Mo" && Units.Volume(198e6).Length == 8 && Units.Volume(85.8e9, true).EndsWith("8 Go"),
+    "L’échelle des volumes est ronde et les grands volumes s’écrivent sans décimale");
+var usagePath = Path.Combine(directory, $"usage-{Guid.NewGuid():N}.sqlite");
+HistoryRow UsageRow(DateTime local, double received, double sent, double seconds) => new(new Sample(
+    new DateTimeOffset(DateTime.SpecifyKind(local, DateTimeKind.Local)), received / seconds, sent / seconds, seconds, received, sent), "adapter", "Carte", 1000);
+using (var usageWriter = new TrafficDatabase(usagePath))
+    usageWriter.Insert([UsageRow(usageDay.AddHours(10), 1000, 100, 2), UsageRow(usageDay.AddHours(10.5), 3000, 300, 1),
+        UsageRow(usageDay.AddSeconds(-1), 500, 50, 1), UsageRow(usageDay.AddDays(-40), 7, 7, 1)], "session-usage");
+var usageWeek = UsageReader.Load(usagePath, UsageView.Week, usageNow);
+Check(usageWeek.Error is null && usageWeek.Buckets.Length == 7 && usageWeek.Buckets[^1].Total.Received == 4000 && usageWeek.Buckets[^1].Total.Sent == 400 &&
+    usageWeek.Buckets[^2].Total.Received == 500 && usageWeek.Period.Samples == 3 && usageWeek.Period.Received == 4500,
+    "La consommation additionne les volumes par jour, minuit local faisant frontière");
+Check(usageWeek.Today.Received == 4000 && usageWeek.Week.Received == 4500 && usageWeek.Month.Sent == 450 &&
+    usageWeek.Buckets[^1].Total.PeakDown == 3000 && usageWeek.Buckets[^1].Total.PeakUp == 300,
+    "Les totaux du jour, de 7 et de 30 jours et les pics de débit viennent de l’historique");
+var usageToday = UsageReader.Load(usagePath, UsageView.Day, usageNow);
+Check(usageToday.Buckets[19].Total.Received == 4000 && usageToday.Buckets[8].Total.Received == 500 && usageToday.Period.Samples == 3 &&UsageReader.Load(usagePath, UsageView.Quarter, usageNow).Period.Received == 4507,
+    "La vue 24 h range les mesures dans leur heure, la vue 90 j retrouve les plus anciennes");
+var usageCsv = UsageReader.Csv(usageWeek).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
+Check(usageCsv.Length == 8 && usageCsv[0].StartsWith("debut;fin;reception_octets;envoi_octets") && usageCsv[^1].Contains(";4000;400;3000.000;300.000;3.000;2"),
+    "L’export CSV de la consommation contient une ligne par période, en octets");
+var usageAbsent = UsageReader.Load(Path.Combine(directory, "absente.sqlite"), UsageView.Week, usageNow);
+File.WriteAllText(usagePath + ".txt", "ceci n’est pas une base SQLite, mais un fichier quelconque assez long pour être lu.");
+Check(usageAbsent.Error is null && usageAbsent.Period.Samples == 0 && usageAbsent.Buckets.Length == 7 &&
+    UsageReader.Load(usagePath + ".txt", UsageView.Week, usageNow).Error is not null,
+    "Sans base la consommation est vide ; un fichier illisible est signalé sans erreur fatale");
+var usageLegacyPath = Path.Combine(directory, $"usage-legacy-{Guid.NewGuid():N}.sqlite");
+using (var usageLegacy = new TrafficDatabase(usageLegacyPath))
+    foreach (var sql in new[] { "DROP VIEW measurements", "DROP TABLE samples", "DROP TABLE sources",
+        "CREATE TABLE measurements (id INTEGER PRIMARY KEY, timestamp_utc_ms INTEGER NOT NULL, session_id TEXT NOT NULL, adapter_id TEXT NOT NULL, adapter_name TEXT NOT NULL, interval_ms INTEGER NOT NULL, elapsed_seconds REAL NOT NULL, received_bytes REAL NOT NULL, sent_bytes REAL NOT NULL, down_bytes_per_second REAL NOT NULL, up_bytes_per_second REAL NOT NULL)",
+        $"INSERT INTO measurements VALUES (1, {usageNow.AddHours(-1).ToUnixTimeMilliseconds()}, 's', '{{A}}', 'Carte', 1000, 2.0, 800.0, 80.0, 400.0, 40.0)" })
+        usageLegacy.Scalar(sql);
+var usageOld = UsageReader.Load(usageLegacyPath, UsageView.Week, usageNow);
+using (var usageCheck = TrafficDatabase.OpenReadOnly(usageLegacyPath))
+    Check(usageOld.Today.Received == 800 && usageOld.Today.PeakDown == 400 &&
+        usageCheck.Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='measurements'") == 1,
+        "Une base de l’ancien format est lisible telle quelle : la lecture ne la convertit pas");
 Console.WriteLine($"\n{count} vérifications réussies.");
 
 static class MovingProbe

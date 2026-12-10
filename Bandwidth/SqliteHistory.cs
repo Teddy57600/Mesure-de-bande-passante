@@ -12,6 +12,7 @@ public sealed class HistorySettings
     public static string DatabasePath => Path.Combine(Path.GetDirectoryName(Settings.FilePath)!, "traffic.sqlite");
 }
 
+public readonly record struct UsageTotal(double Received, double Sent, double PeakDown, double PeakUp, double Seconds, long Samples);
 public sealed record HistoryRow(Sample Sample, string AdapterId, string AdapterName, int IntervalMs);
 
 // UI writes only to a bounded queue. All database calls belong to a single worker.
@@ -35,6 +36,7 @@ public sealed class HistoryRecorder : IDisposable
     public string Status => Error is not null ? $"Enregistrement arrêté : {Error}"
         : !enabled ? "Historique désactivé" : $"{Stored:N0} mesures enregistrées • {Dropped:N0} perdues";
 
+    public string DatabasePath => path;
     public HistoryRecorder(string? path = null, int flushMilliseconds = 30000)
     { this.path = path ?? HistorySettings.DatabasePath; this.flushMilliseconds = flushMilliseconds; }
 
@@ -143,14 +145,30 @@ public sealed class TrafficDatabase : IDisposable
     private nint insert;
     private nint addSource;
     private nint findSource;
-    public TrafficDatabase(string path)
+    private nint usage;
+    public TrafficDatabase(string path) : this(path, false) { }
+
+    // A reader never creates, converts or changes the database: it can run beside the recorder.
+    public static TrafficDatabase OpenReadOnly(string path) => new(path, true);
+
+    private TrafficDatabase(string path, bool readOnly)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-        int result = Native.Open(path, out handle, 2 | 4 | 0x8000, null); // READWRITE | CREATE | NOMUTEX: owned by one thread
+        if (!readOnly) Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        // READONLY, or READWRITE | CREATE; NOMUTEX: each connection is owned by one thread.
+        int result = Native.Open(path, out handle, (readOnly ? 1 : 2 | 4) | 0x8000, null);
         try
         {
             Check(result);
-            Native.BusyTimeout(handle, 500);
+            Native.BusyTimeout(handle, 1500);
+            if (readOnly)
+            {
+                Execute("PRAGMA query_only=ON; PRAGMA cache_size=-2048;");
+                // A database not converted yet (history disabled since the update) still has the version 1 table.
+                string table = Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='samples'") > 0 ? "samples" : "measurements";
+                Check(Native.Prepare(handle, "SELECT COALESCE(SUM(received_bytes),0), COALESCE(SUM(sent_bytes),0), COALESCE(MAX(received_bytes/elapsed_seconds),0), " +
+                    $"COALESCE(MAX(sent_bytes/elapsed_seconds),0), COALESCE(SUM(elapsed_seconds),0), COUNT(*) FROM {table} WHERE timestamp_utc_ms >= ? AND timestamp_utc_ms < ?", -1, out usage, 0));
+                return;
+            }
             Execute("PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA journal_size_limit=0; PRAGMA temp_store=FILE;");
             // Incremental auto-vacuum lets the file shrink after a purge; it must be chosen before the first table exists.
             if (Scalar("SELECT COUNT(*) FROM sqlite_master") == 0) Execute("PRAGMA auto_vacuum=INCREMENTAL;");
@@ -208,6 +226,19 @@ public sealed class TrafficDatabase : IDisposable
         Execute("DELETE FROM sources WHERE id NOT IN (SELECT source_id FROM samples); PRAGMA incremental_vacuum;");
     }
 
+    // Totals of one period. Short indexed queries: the recorder is never blocked for long.
+    public UsageTotal Usage(long fromUtcMs, long toUtcMs)
+    {
+        if (usage == 0) throw new InvalidOperationException("Lecture réservée à une base ouverte en lecture seule.");
+        Check(Native.BindInt64(usage, 1, fromUtcMs)); Check(Native.BindInt64(usage, 2, toUtcMs));
+        int result = Native.Step(usage);
+        var total = result != 100 ? default : new UsageTotal(Native.ColumnDouble(usage, 0), Native.ColumnDouble(usage, 1),
+            Native.ColumnDouble(usage, 2), Native.ColumnDouble(usage, 3), Native.ColumnDouble(usage, 4), Native.ColumnInt64(usage, 5));
+        Native.Reset(usage); Native.ClearBindings(usage);
+        if (result != 100) Check(result);
+        return total;
+    }
+
     public double Scalar(string sql)
     {
         Check(Native.Prepare(handle, sql, -1, out var statement, 0));
@@ -245,8 +276,8 @@ public sealed class TrafficDatabase : IDisposable
     }
     public void Dispose()
     {
-        foreach (var statement in new[] { insert, addSource, findSource }) if (statement != 0) Native.Finalize(statement);
-        insert = addSource = findSource = 0;
+        foreach (var statement in new[] { insert, addSource, findSource, usage }) if (statement != 0) Native.Finalize(statement);
+        insert = addSource = findSource = usage = 0;
         if (handle != 0) { Native.Close(handle); handle = 0; }
     }
 

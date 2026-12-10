@@ -20,6 +20,40 @@ internal static class Program
         var diagnosticSettings = Argument(args, "--diagnostic-settings");
         var historyPath = Argument(args, "--history-db");
         var report = Argument(args, "--smoke-report");
+        if (Argument(args, "--capture-usage") is { } captureUsage)
+        {
+            // Documentation capture with sample data: the real history is never read.
+            var usageSettings = diagnosticSettings is null ? Settings.CreateDefaults() : Settings.Load(diagnosticSettings);
+            usageSettings.AlwaysOnTop = false;
+            if (historyPath is null) usageSettings.Storage.RetentionDays = 90; // The sample data fill every period.
+            using var usageIcon = (Icon)SystemIcons.Application.Clone();
+            // With --history-db, the capture shows that database instead (read-only) and reports the reading time.
+            using var usage = new UsageForm(usageSettings, usageIcon, historyPath is null ? UsageReader.Demo
+                : (view, now) =>
+                {
+                    var loaded = UsageReader.Load(historyPath, view, now);
+                    File.WriteAllText(captureUsage + ".txt", $"{view}: {loaded.Buckets.Length} periods, {loaded.Period.Samples} samples, read in {loaded.LoadMilliseconds:0} ms, error: {loaded.Error ?? "none"}");
+                    return loaded;
+                });
+            var names = new[] { "day", "week", "month", "quarter" };
+            int selected = Array.IndexOf(names, Array.IndexOf(args, "--usage-view") is var at and >= 0 && at + 1 < args.Length ? args[at + 1] : "month");
+            var wanted = (UsageView)Math.Max(0, selected);
+            int waited = 0;
+            using var closeUsage = new System.Windows.Forms.Timer { Interval = 250 };
+            closeUsage.Tick += (_, _) =>
+            {
+                waited += closeUsage.Interval;
+                if (usage.View != wanted) { usage.PointAt((int)wanted, 0, true); return; }
+                if (!usage.Ready && waited < 8000) return;
+                closeUsage.Stop();
+                usage.PointAt(-1, 2, false);
+                usage.SaveImage(captureUsage);
+                usage.Close();
+            };
+            closeUsage.Start();
+            Application.Run(usage);
+            return 0;
+        }
         if (captureSettings is not null || captureGraphSettings is not null || captureRateSettings is not null || captureHistorySettings is not null || captureFrameSettings is not null || captureMaximumSettings is not null)
         {
             var captureConfiguration = diagnosticSettings is null ? Settings.CreateDefaults() : Settings.Load(diagnosticSettings);

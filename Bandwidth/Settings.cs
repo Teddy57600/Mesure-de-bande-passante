@@ -97,11 +97,12 @@ public static class Units
         return $"{value:0.0} {units[index]}";
     }
 
-    public static string Volume(double bytes)
+    // Compact drops the decimal of three-digit values ("198 Mo") to keep large figures short.
+    public static string Volume(double bytes, bool compact = false)
     {
         string[] units = ["o", "Ko", "Mo", "Go", "To"];
         var index = 0;
         while (bytes >= 1000 && index < units.Length - 1) { bytes /= 1000; index++; }
-        return $"{bytes:0.0} {units[index]}";
+        return compact && bytes >= 99.95 ? $"{bytes:0} {units[index]}" : $"{bytes:0.0} {units[index]}";
     }
 }

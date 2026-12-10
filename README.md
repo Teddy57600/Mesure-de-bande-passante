@@ -6,13 +6,13 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-1.2.5-0078FF?style=flat-square" alt="Version 1.2.5" />
+<img src="https://img.shields.io/badge/version-1.2.6-0078FF?style=flat-square" alt="Version 1.2.6" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/.NET-10-512BD4?style=flat-square" alt=".NET 10" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
 </p>
 
-<p><a href="#demarrage">Démarrer</a> · <a href="#utilisation">Utiliser</a> · <a href="#reglages">Personnaliser</a> · <a href="#historique">Historique</a> · <a href="#developpement">Compiler</a></p>
+<p><a href="#demarrage">Démarrer</a> · <a href="#utilisation">Utiliser</a> · <a href="#reglages">Personnaliser</a> · <a href="#historique">Historique</a> · <a href="#consommation">Consommation</a> · <a href="#developpement">Compiler</a></p>
 
 </div>
 
@@ -25,6 +25,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 - [Réglages et apparence](#reglages)
 - [Cadre de la fenêtre](#cadre)
 - [Historique SQLite](#historique)
+- [Consommation](#consommation)
 - [Compiler et vérifier](#developpement)
 
 <a id="fonctionnalites"></a>
@@ -38,6 +39,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 | 🎨 **Votre apparence** | Couleurs, polices, grille, cadre, marges et bandeau compact. |
 | 🪟 **Une présence discrète** | En-tête au survol, zone de notification et accrochage aux bords de l’écran. |
 | 🗃️ **Des données conservées** | Chaque mesure enregistrée dans SQLite ; export CSV du graphique. |
+| 📊 **Votre consommation** | Volumes par heure et par jour, totaux sur 7 et 30 jours, export CSV. |
 | ⚙️ **Des réglages indépendants** | Fréquence des mesures, période du graphique et lissage configurés séparément. |
 
 <a id="apercu"></a>
@@ -80,7 +82,7 @@ L’application utilise **C# / WinForms et .NET 10 Desktop**. L’exécutable es
 - **−** ou **Échap** : masquer le widget dans la zone de notification près de l’horloge. Son icône peut se trouver dans le menu des icônes masquées de Windows.
 - **Double-clic sur l’icône** : afficher le widget.
 - **×** ou **Quitter** : arrêter l’application.
-- **Clic droit** : activer le premier plan, remettre les compteurs à zéro ou exporter le graphique en CSV.
+- **Clic droit** : ouvrir la [consommation](#consommation), activer le premier plan, remettre les compteurs à zéro ou exporter le graphique en CSV.
 - Survoler le widget : consulter les volumes reçus/envoyés depuis le lancement ou la dernière remise à zéro.
 
 La position, les dimensions et les paramètres sont mémorisés dans `%LOCALAPPDATA%\MiniDebit\settings.json`. Fermer l’application puis supprimer ce fichier pour retrouver les valeurs par défaut.
@@ -194,6 +196,26 @@ La purge des anciennes mesures intervient lors d’une écriture, chaque jour et
 
 Pour lancer MiniDébit à l’ouverture de session Windows, placer un raccourci vers l’exécutable dans le dossier ouvert par **Win+R → shell:startup**. Conserver **Afficher le widget** coché pour le voir immédiatement ; décocher pour un lancement discret. Aucune entrée de démarrage n’est ajoutée automatiquement.
 
+<a id="consommation"></a>
+
+## 📊 Consommation
+
+**Clic droit → Consommation…**, ou **Ctrl+H** lorsque le widget est actif, ouvre une fenêtre qui exploite l’historique SQLite : les volumes reçus et envoyés, par heure ou par jour. Elle reprend le thème clair ou sombre, les couleurs de réception et d’envoi, la grille et le cadre choisis pour le widget.
+
+![Fenêtre Consommation](docs/usage.png)
+
+La capture utilise des données de démonstration.
+
+- **Trois cartes** résument aujourd’hui, les 7 derniers jours et les 30 derniers jours. Quand l’historique conserve moins de jours, la carte l’indique.
+- **Quatre périodes** : 24 h (une barre par heure), 7 j, 30 j et 90 j (une barre par jour du calendrier local). Chaque barre empile la réception, en bas, et l’envoi, au-dessus.
+- **Survoler une barre** affiche ses volumes et ses pics de débit en réception et en envoi.
+- **Exporter CSV** enregistre la période affichée : une ligne par heure ou par jour, volumes en octets, pics en octets par seconde.
+- **Clavier** : ← et → changent de période, F5 actualise, Échap ferme. La fenêtre se déplace en la faisant glisser et s’ouvre à côté du widget.
+
+Les volumes additionnent toutes les cartes enregistrées dans l’historique, en unités décimales. La profondeur disponible dépend de la durée de conservation réglée dans l’onglet **Historique** ; si l’historique est désactivé, la fenêtre le signale et n’affiche que les mesures déjà enregistrées.
+
+La lecture se fait en arrière-plan, par une connexion en lecture seule : l’enregistrement des mesures continue pendant ce temps. Les totaux sont actualisés toutes les 30 secondes ; comme les mesures sont écrites par lots, les 30 dernières secondes peuvent ne pas encore être comptées.
+
 <a id="developpement"></a>
 
 ## 🛠️ Compiler et vérifier
@@ -212,9 +234,9 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 La compilation utilise le SDK 10.0.401 (ou un correctif compatible). Aucune bibliothèque NuGet externe n’est utilisée par le programme ; seuls les paquets du runtime .NET embarqué dans l’exécutable sont téléchargés depuis nuget.org s’ils ne sont pas déjà en cache. `MiniDebit.slnx` contient le programme et les tests. `build.ps1` conserve son état de compilation dans `artifacts\build-home`, vide le dossier `dist` puis y publie un exécutable unique, autonome et compressé : `dist\MiniDebit.exe`.
 
-Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, conversion d’une base de l’ancien format, écriture à la fermeture et erreur de stockage.
+Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, conversion d’une base de l’ancien format, écriture à la fermeture et erreur de stockage. Pour la consommation, ils vérifient le découpage en heures et en jours, les totaux et les pics lus dans la base, l’export CSV et la lecture d’une base absente, illisible ou encore à l’ancien format.
 
-`scripts\verifier-migration-base.py` contrôle la conversion sur une copie d’une vraie base de l’ancien format, comparée ligne à ligne à l’original ; la base d’origine est seulement lue. `scripts\regenerer-captures.ps1` refait les captures des paramètres de ce guide.
+`scripts\verifier-migration-base.py` contrôle la conversion sur une copie d’une vraie base de l’ancien format, comparée ligne à ligne à l’original ; la base d’origine est seulement lue. `scripts\regenerer-captures.ps1` refait les captures des paramètres et de la consommation de ce guide.
 
 Pour obtenir une capture et un rapport de fonctionnement sans changer les paramètres utilisateur :
 
@@ -231,6 +253,7 @@ L’onglet Débits peut être capturé avec `--capture-rate-settings chemin.png`
 L’onglet Historique peut être capturé avec `--capture-history-settings chemin.png`.
 L’onglet Cadre peut être capturé avec `--capture-frame-settings chemin.png`.
 L’onglet Texte Max peut être capturé avec `--capture-max-settings chemin.png`.
+La fenêtre Consommation peut être capturée avec `--capture-usage chemin.png`, sur des données de démonstration ; `--usage-view day|week|month|quarter` choisit la période, et `--history-db chemin.sqlite` affiche à la place une base existante, lue sans la modifier.
 Ajouter `--diagnostic-settings chemin.json` à une capture ou un diagnostic pour vérifier des réglages personnalisés dans un fichier distinct, sans écrire les paramètres utilisateur.
 Les diagnostics désactivent l’historique par défaut ; ajouter `--history-db chemin.sqlite` pour tester les écritures dans une base distincte des données utilisateur. `--long-benchmark` prolonge le diagnostic à 72 secondes, dont environ 70 secondes mesurées après démarrage.
 Ajouter `--compact` à un diagnostic pour capturer le widget ou l’onglet Débits en mode compact sans modifier les paramètres utilisateur.

@@ -17,3 +17,8 @@ foreach ($option in $captures.Keys) {
     "Captured $($captures[$option])"
 }
 & (Join-Path $PSScriptRoot 'neutraliser-chemin-capture.ps1')
+# Usage window, with built-in sample data.
+$usage = Join-Path $docs 'usage.png'
+$process = Start-Process $Exe -ArgumentList '--capture-usage', "`"$usage`"", '--usage-view', 'month' -PassThru -Wait
+if ($process.ExitCode -ne 0) { throw "Usage capture failed (code $($process.ExitCode))." }
+'Captured usage.png'
