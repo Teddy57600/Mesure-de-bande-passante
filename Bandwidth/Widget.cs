@@ -16,6 +16,8 @@ public sealed class Widget : Form
     private readonly WindowDrag drag = new();
     private readonly HistoryRecorder recorder;
     private UsageForm? usage;
+    private readonly bool restorable;
+    private int restoreTicket;
     private readonly Queue<Sample> history = new();
     private readonly System.Windows.Forms.Timer timer = new();
     private readonly NotifyIcon tray;
@@ -64,6 +66,8 @@ public sealed class Widget : Form
         this.settings = settings;
         this.diagnostic = diagnostic;
         recorder = new HistoryRecorder(historyPath);
+        // A diagnostic never reads the user's own history: only a database given for the test.
+        restorable = !diagnostic || historyPath is not null;
         Text = "MiniDébit";
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
@@ -100,6 +104,7 @@ public sealed class Widget : Form
             PlaceWindow();
             Tick();
             timer.Start();
+            RestoreHistory();
             if (settings.StartHidden && !diagnostic) Hide();
         };
         MouseDoubleClick += (_, e) => { if (e.Button == MouseButtons.Left) OpenSettings(); };
@@ -146,16 +151,8 @@ public sealed class Widget : Form
         recorder.Record(current, monitor.ActiveAdapterKey, monitor.Status, settings.IntervalMs);
         SampleCount++;
         history.Enqueue(current);
-        int maxSamples = (int)Math.Ceiling(settings.HistorySeconds * 1000.0 / settings.IntervalMs) + 2;
-        while (history.Count > maxSamples || (history.Count > 0 && (current.Time - history.Peek().Time).TotalSeconds > settings.HistorySeconds))
-            history.Dequeue();
-        visiblePeak = TrafficPeak.InWindow(history, current.Time, settings.HistorySeconds);
-        visibleAverage = TrafficAverage.InWindow(history, current.Time, settings.HistorySeconds);
-        if (settings.FixedScaleMbps > 0) scale = settings.FixedScaleMbps * 125000;
-        else
-        {
-            scale = NiceCeiling(Math.Max(1000, visiblePeak.Rate) * 1.12);
-        }
+        TrimHistory();
+        UpdateStatistics();
         if (++tickCount % 2 == 0)
         {
             var text = $"MiniDébit · ↓ {Units.Rate(current.Down, settings.Bits)} · ↑ {Units.Rate(current.Up, settings.Bits)}";
@@ -164,6 +161,55 @@ public sealed class Widget : Form
         }
         if (Visible) Invalidate();
     }
+
+    // The bound uses the fastest sampling rate: samples restored from the history may be denser than the current interval.
+    private int MaximumSamples => settings.HistorySeconds * 4 + 2;
+
+    private void TrimHistory()
+    {
+        while (history.Count > MaximumSamples || (history.Count > 0 && (current.Time - history.Peek().Time).TotalSeconds > settings.HistorySeconds))
+            history.Dequeue();
+    }
+
+    private void UpdateStatistics()
+    {
+        visiblePeak = TrafficPeak.InWindow(history, current.Time, settings.HistorySeconds);
+        visibleAverage = TrafficAverage.InWindow(history, current.Time, settings.HistorySeconds);
+        scale = settings.FixedScaleMbps > 0 ? settings.FixedScaleMbps * 125000 : NiceCeiling(Math.Max(1000, visiblePeak.Rate) * 1.12);
+    }
+
+    // Fills the visible period with what the history already holds for the measured adapter, read in the
+    // background: after a restart, a change of adapter or a longer period, the graph does not start empty.
+    private void RestoreHistory()
+    {
+        string adapter = monitor.ActiveAdapterKey, path = recorder.DatabasePath;
+        if (!restorable || adapter.Length == 0) return;
+        int ticket = ++restoreTicket, limit = MaximumSamples;
+        var from = DateTimeOffset.Now.AddSeconds(-settings.HistorySeconds);
+        Task.Run(() => HistoryReader.Recent(path, adapter, from, limit)).ContinueWith(task =>
+        {
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    if (ticket != restoreTicket || IsDisposed || task.Result.Count == 0 || adapter != monitor.ActiveAdapterKey) return;
+                    // Keep every sample measured since: only older ones come from the history.
+                    var oldest = history.Count > 0 ? history.Peek().Time : DateTimeOffset.MaxValue;
+                    var older = task.Result.Where(sample => sample.Time < oldest).ToList();
+                    var measured = history.ToList();
+                    history.Clear();
+                    foreach (var sample in older.Concat(measured)) history.Enqueue(sample);
+                    RestoredSamples = older.Count;
+                    TrimHistory();
+                    UpdateStatistics();
+                    Invalidate();
+                });
+            }
+            catch (InvalidOperationException) { } // Widget closed meanwhile.
+        }, TaskScheduler.Default);
+    }
+
+    public int RestoredSamples { get; private set; }
 
     internal static double NiceCeiling(double value)
     {
@@ -295,16 +341,25 @@ public sealed class Widget : Form
     private void DrawSeries(Graphics g, RectangleF chart, bool download, Color color)
     {
         if (history.Count < 2) return;
-        var points = new PointF[history.Count];
-        int i = 0;
+        // The curve is cut wherever nothing was measured, instead of joining both sides with a false slope.
+        var points = new List<PointF>(history.Count);
+        Sample? previous = null;
         foreach (var sample in history)
         {
+            if (previous is { } before && sample.FollowsGap(before)) Flush();
             float x = chart.Right - (float)((current.Time - sample.Time).TotalSeconds / settings.HistorySeconds * chart.Width);
             double rate = download ? sample.Down : sample.Up;
             float y = chart.Bottom - (float)Math.Clamp(rate / scale, 0, 1) * chart.Height;
-            points[i++] = new PointF(Math.Clamp(x, chart.Left, chart.Right), y);
+            points.Add(new PointF(Math.Clamp(x, chart.Left, chart.Right), y));
+            previous = sample;
         }
-        GraphRenderer.Curve(g, chart, points, color, settings.Graph);
+        Flush();
+
+        void Flush()
+        {
+            if (points.Count >= 2) GraphRenderer.Curve(g, chart, points.ToArray(), color, settings.Graph);
+            points.Clear();
+        }
     }
 
     private int ButtonAt(Point point)
@@ -464,10 +519,12 @@ public sealed class Widget : Form
     {
         using var dialog = new SettingsForm(settings, ownedIcon!, () => recorder.Status);
         if (Visible) { dialog.StartPosition = FormStartPosition.Manual; dialog.Location = Location; }
+        int shownSeconds = settings.HistorySeconds;
         if (dialog.ShowDialog(this) != DialogResult.OK) return;
         if (dialog.MeasurementChanged) ResetMeasurements();
         ApplySettings();
         SaveSettings();
+        if (dialog.MeasurementChanged || settings.HistorySeconds > shownSeconds) RestoreHistory();
     }
 
     private void SaveSettings()

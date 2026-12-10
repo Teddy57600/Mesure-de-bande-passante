@@ -128,7 +128,7 @@ internal static class Program
                         {
                             Adapter = window.MonitorStatus, window.ExternalIpv4, window.ExternalIpv4Error, window.SampleCount,
                             window.TotalDown, window.TotalUp,
-                            window.StoredSamples, window.DroppedSamples, window.StorageStatus,
+                            window.StoredSamples, window.DroppedSamples, window.StorageStatus, window.RestoredSamples,
                             WorkingSetMiB = process.WorkingSet64 / 1048576.0,
                             PrivateMiB = process.PrivateMemorySize64 / 1048576.0,
                             CpuPercentOneCore = (process.TotalProcessorTime - startCpu).TotalSeconds / watch.Elapsed.TotalSeconds * 100,

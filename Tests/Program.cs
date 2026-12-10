@@ -399,6 +399,27 @@ using (var usageCheck = TrafficDatabase.OpenReadOnly(usageLegacyPath))
     Check(usageOld.Today.Received == 800 && usageOld.Today.PeakDown == 400 &&
         usageCheck.Scalar("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='measurements'") == 1,
         "Une base de l’ancien format est lisible telle quelle : la lecture ne la convertit pas");
+// Graph restored from the history after a restart.
+var recentPath = Path.Combine(directory, $"recent-{Guid.NewGuid():N}.sqlite");
+var recentNow = DateTimeOffset.Now;
+HistoryRow RecentRow(double secondsAgo, string adapter, double received) =>
+    new(new Sample(recentNow.AddSeconds(-secondsAgo), received, received / 2, 1, received, received / 2), adapter, "Carte", 1000);
+using (var recentWriter = new TrafficDatabase(recentPath))
+    recentWriter.Insert([RecentRow(400, "{A}", 1000), RecentRow(120, "{A}", 2000), RecentRow(60, "{B}", 99000), RecentRow(30, "{A}", 3000), RecentRow(29, "{A}", 4000)], "session-recent");
+var recent = HistoryReader.Recent(recentPath, "{A}", recentNow.AddSeconds(-180), 100);
+Check(recent.Count == 3 && recent[0].ReceivedBytes == 2000 && recent[2].ReceivedBytes == 4000 && recent[1].Down == 3000 && recent[1].Up == 1500 &&
+    recent[1].ElapsedSeconds == 1 && Math.Abs((recentNow - recent[2].Time).TotalSeconds - 29) < .01,
+    "Au lancement, le graphique retrouve les mesures de la période visible pour la carte mesurée, dans l’ordre");
+Check(HistoryReader.Recent(recentPath, "{A}", recentNow.AddSeconds(-180), 2).Select(sample => sample.ReceivedBytes).SequenceEqual([3000, 4000]) &&
+    HistoryReader.Recent(recentPath, "{C}", recentNow.AddSeconds(-180), 100).Count == 0 && HistoryReader.Recent(recentPath, "", recentNow.AddDays(-1), 100).Count == 0 &&
+    HistoryReader.Recent(Path.Combine(directory, "absente.sqlite"), "{A}", recentNow.AddDays(-1), 100).Count == 0 &&
+    HistoryReader.Recent(usagePath + ".txt", "{A}", recentNow.AddDays(-1), 100).Count == 0,
+    "La reprise garde les mesures les plus récentes et reste vide sans carte, sans base ou avec une base illisible");
+Check(HistoryReader.Recent(usageLegacyPath, "{A}", usageNow.AddHours(-2), 100) is [{ ReceivedBytes: 800, Down: 400 }],
+    "La reprise lit aussi une base de l’ancien format");
+Check(!recent[2].FollowsGap(recent[1]) && recent[1].FollowsGap(recent[0]) && new Sample(recentNow, 0, 0).FollowsGap(recent[2]) &&
+    !new Sample(recentNow, 5, 5, 3600).FollowsGap(new Sample(recentNow.AddHours(-1), 1, 1, 1)),
+    "Une interruption des mesures est reconnue ; une longue mesure après une veille ne l’est pas");
 Console.WriteLine($"\n{count} vérifications réussies.");
 
 static class MovingProbe

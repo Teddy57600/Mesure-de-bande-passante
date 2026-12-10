@@ -112,6 +112,23 @@ public sealed class HistoryRecorder : IDisposable
     }
 }
 
+public static class HistoryReader
+{
+    // What the graph shows again after a restart: empty when there is no history or it cannot be read.
+    public static List<Sample> Recent(string path, string adapterId, DateTimeOffset from, int limit)
+    {
+        try
+        {
+            if (adapterId.Length == 0 || !File.Exists(path)) return [];
+            using var database = TrafficDatabase.OpenReadOnly(path);
+            return database.Samples(from.ToUnixTimeMilliseconds(), adapterId, limit);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or UnauthorizedAccessException or DllNotFoundException
+            or EntryPointNotFoundException or BadImageFormatException)
+        { return []; }
+    }
+}
+
 public sealed class TrafficDatabase : IDisposable
 {
     // Version 2: session and adapter texts are stored once in "sources" instead of on every row,
@@ -237,6 +254,29 @@ public sealed class TrafficDatabase : IDisposable
         Native.Reset(usage); Native.ClearBindings(usage);
         if (result != 100) Check(result);
         return total;
+    }
+
+    // Most recent samples of one adapter since a given time, oldest first. Works on both database formats.
+    public List<Sample> Samples(long fromUtcMs, string adapterId, int limit)
+    {
+        Check(Native.Prepare(handle, "SELECT timestamp_utc_ms, elapsed_seconds, received_bytes, sent_bytes FROM measurements " +
+            "WHERE timestamp_utc_ms >= ? AND adapter_id = ? AND elapsed_seconds > 0 ORDER BY timestamp_utc_ms DESC LIMIT ?", -1, out var statement, 0));
+        try
+        {
+            Check(Native.BindInt64(statement, 1, fromUtcMs)); BindText(statement, 2, adapterId); Check(Native.BindInt64(statement, 3, limit));
+            var rows = new List<Sample>();
+            int result;
+            while ((result = Native.Step(statement)) == 100)
+            {
+                double seconds = Native.ColumnDouble(statement, 1), received = Native.ColumnDouble(statement, 2), sent = Native.ColumnDouble(statement, 3);
+                rows.Add(new Sample(DateTimeOffset.FromUnixTimeMilliseconds(Native.ColumnInt64(statement, 0)).ToLocalTime(),
+                    received / seconds, sent / seconds, seconds, received, sent));
+            }
+            if (result != 101) Check(result);
+            rows.Reverse();
+            return rows;
+        }
+        finally { Native.Finalize(statement); }
     }
 
     public double Scalar(string sql)

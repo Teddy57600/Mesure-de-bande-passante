@@ -8,7 +8,12 @@ public sealed record AdapterChoice(string Id, string Name)
     public override string ToString() => Name;
 }
 public readonly record struct Counters(string Id, long Received, long Sent);
-public readonly record struct Sample(DateTimeOffset Time, double Down, double Up, double ElapsedSeconds = 0, double ReceivedBytes = 0, double SentBytes = 0);
+public readonly record struct Sample(DateTimeOffset Time, double Down, double Up, double ElapsedSeconds = 0, double ReceivedBytes = 0, double SentBytes = 0)
+{
+    // A rate covers the interval ending at its timestamp. More time than that since the previous
+    // sample means nothing was measured in between (application closed, counters reset).
+    public bool FollowsGap(Sample previous) => (Time - previous.Time).TotalSeconds > ElapsedSeconds * 1.5 + 1;
+}
 public readonly record struct TrafficAverage(double Down, double Up, double Seconds)
 {
     public static TrafficAverage InWindow(IEnumerable<Sample> samples, DateTimeOffset now, int seconds)

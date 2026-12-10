@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-1.2.6-0078FF?style=flat-square" alt="Version 1.2.6" />
+<img src="https://img.shields.io/badge/version-1.2.7-0078FF?style=flat-square" alt="Version 1.2.7" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/.NET-10-512BD4?style=flat-square" alt=".NET 10" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -38,7 +38,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 | 🫧 **Valeurs plus calmes** | Lissage adaptatif : stable sous 1 Mo/s, réactif au-dessus. |
 | 🎨 **Votre apparence** | Couleurs, polices, grille, cadre, marges et bandeau compact. |
 | 🪟 **Une présence discrète** | En-tête au survol, zone de notification et accrochage aux bords de l’écran. |
-| 🗃️ **Des données conservées** | Chaque mesure enregistrée dans SQLite ; export CSV du graphique. |
+| 🗃️ **Des données conservées** | Chaque mesure enregistrée dans SQLite ; graphique retrouvé au lancement ; export CSV. |
 | 📊 **Votre consommation** | Volumes par heure et par jour, totaux sur 7 et 30 jours, export CSV. |
 | ⚙️ **Des réglages indépendants** | Fréquence des mesures, période du graphique et lissage configurés séparément. |
 
@@ -160,9 +160,9 @@ Le mode automatique favorise une carte Ethernet/Wi-Fi active avec une passerelle
 
 Les unités sont décimales : **1 Ko = 1 000 octets ; 1 Mo/s = 8 Mbit/s**. Un plafond fixe peut couper visuellement les pics du graphique ; les valeurs numériques continuent d’afficher le débit mesuré.
 
-MiniDébit observe le trafic total de la carte, y compris les échanges locaux. Il ne mesure pas la vitesse maximale de la connexion Internet et ne sépare pas le trafic par application. Il ne lance aucun téléchargement de test. Le changement de carte remet les volumes de session et le graphique à zéro.
+MiniDébit observe le trafic total de la carte, y compris les échanges locaux. Il ne mesure pas la vitesse maximale de la connexion Internet et ne sépare pas le trafic par application. Il ne lance aucun téléchargement de test. Le changement de carte remet les volumes de session à zéro ; le graphique repart de l’historique de la nouvelle carte, s’il en existe un.
 
-La **période affichée** règle la vitesse du défilement, indépendamment de l’**actualisation des mesures**. Avec 5 minutes, le graphique défile cinq fois plus lentement qu’avec une minute, tout en continuant de mesurer et d’afficher les débits toutes les 1 000 ms par défaut. Le réglage se trouve dans **Paramètres → Période affichée (min)**. Une période plus longue se remplit progressivement avec les nouvelles mesures ; le programme ne peut pas reconstituer des données déjà supprimées. Lors de la mise à jour, l’ancienne valeur de 60 secondes devient 5 minutes ; une autre période personnalisée et le délai de mesure sont conservés.
+La **période affichée** règle la vitesse du défilement, indépendamment de l’**actualisation des mesures**. Avec 5 minutes, le graphique défile cinq fois plus lentement qu’avec une minute, tout en continuant de mesurer et d’afficher les débits toutes les 1 000 ms par défaut. Le réglage se trouve dans **Paramètres → Période affichée (min)**. Une période plus longue est complétée à partir de l’historique SQLite ; sans historique, elle se remplit progressivement avec les nouvelles mesures. Lors de la mise à jour, l’ancienne valeur de 60 secondes devient 5 minutes ; une autre période personnalisée et le délai de mesure sont conservés.
 
 Les points du graphique restent en mémoire et leur nombre est borné. Le CSV contient uniquement la période encore affichée, avec horodatage et débits en octets/s. Il ne contient pas le contenu des paquets.
 
@@ -184,7 +184,9 @@ L’onglet **Historique** permet d’activer l’enregistrement de **chaque mesu
 
 ![Paramètres de l’historique](docs/settings-history.png)
 
-La base est `%LOCALAPPDATA%\MiniDebit\traffic.sqlite`. La vue `measurements` présente, pour chaque mesure, l’horodatage UTC en millisecondes, l’identifiant de session, l’identifiant et le nom de la carte, le délai configuré, la durée réellement mesurée, les octets reçus/envoyés et les débits en octets par seconde. Les volumes proviennent des compteurs de la carte ; aucun contenu de paquet n’est enregistré. Les anciennes données du graphique ne sont pas reconstituées.
+La base est `%LOCALAPPDATA%\MiniDebit\traffic.sqlite`. La vue `measurements` présente, pour chaque mesure, l’horodatage UTC en millisecondes, l’identifiant de session, l’identifiant et le nom de la carte, le délai configuré, la durée réellement mesurée, les octets reçus/envoyés et les débits en octets par seconde. Les volumes proviennent des compteurs de la carte ; aucun contenu de paquet n’est enregistré.
+
+**Le graphique reprend là où il s’était arrêté.** Au lancement, MiniDébit relit dans l’historique les mesures de la période affichée pour la carte mesurée, en arrière-plan : le graphique, le maximum et la moyenne ne repartent pas de zéro. Il en va de même après un changement de carte ou un allongement de la période. Là où rien n’a été mesuré, par exemple pendant que MiniDébit était fermé, la courbe est interrompue au lieu de relier les deux côtés par une pente trompeuse. Les volumes de session, eux, repartent toujours de zéro, et **Remettre les compteurs à zéro** vide aussi le graphique. Sans historique, ou si celui-ci est désactivé depuis plus longtemps que la période affichée, le graphique démarre vide comme auparavant.
 
 Depuis la version 1.2.5, le stockage est compact : la table `samples` ne garde par mesure que l’horodatage, la durée et les octets, et la table `sources` enregistre une seule fois chaque combinaison session / carte / délai. Les débits de la vue sont calculés à partir des octets et de la durée. Une mesure occupe environ 48 octets, index compris, contre environ 185 auparavant. Une base de l’ancien format est convertie automatiquement à la première ouverture, en arrière-plan et sans perte de mesure ; les requêtes existantes sur `measurements` restent valables.
 
@@ -234,7 +236,7 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 La compilation utilise le SDK 10.0.401 (ou un correctif compatible). Aucune bibliothèque NuGet externe n’est utilisée par le programme ; seuls les paquets du runtime .NET embarqué dans l’exécutable sont téléchargés depuis nuget.org s’ils ne sont pas déjà en cache. `MiniDebit.slnx` contient le programme et les tests. `build.ps1` conserve son état de compilation dans `artifacts\build-home`, vide le dossier `dist` puis y publie un exécutable unique, autonome et compressé : `dist\MiniDebit.exe`.
 
-Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, conversion d’une base de l’ancien format, écriture à la fermeture et erreur de stockage. Pour la consommation, ils vérifient le découpage en heures et en jours, les totaux et les pics lus dans la base, l’export CSV et la lecture d’une base absente, illisible ou encore à l’ancien format.
+Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, conversion d’une base de l’ancien format, écriture à la fermeture et erreur de stockage. Pour la reprise du graphique, ils vérifient la relecture des mesures récentes d’une carte et la détection des interruptions. Pour la consommation, ils vérifient le découpage en heures et en jours, les totaux et les pics lus dans la base, l’export CSV et la lecture d’une base absente, illisible ou encore à l’ancien format.
 
 `scripts\verifier-migration-base.py` contrôle la conversion sur une copie d’une vraie base de l’ancien format, comparée ligne à ligne à l’original ; la base d’origine est seulement lue. `scripts\regenerer-captures.ps1` refait les captures des paramètres et de la consommation de ce guide.
 
