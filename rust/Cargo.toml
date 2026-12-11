@@ -1,6 +1,6 @@
 [package]
 name = "minidebit"
-version = "2.0.1"
+version = "2.0.2"
 edition = "2024"
 description = "MiniDébit — widget de mesure du trafic réseau"
 build = "build.rs"
@@ -29,6 +29,8 @@ features = [
     "Win32_Security",
     "Win32_Storage_Xps",
     "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",

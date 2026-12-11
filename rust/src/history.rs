@@ -364,6 +364,8 @@ struct Shared {
 pub struct Recorder {
     path: PathBuf,
     flush: Duration,
+    /// Délai avant le premier nouvel essai après une écriture en échec ; il double ensuite.
+    retry: Duration,
     enabled: bool,
     sender: Option<SyncSender<HistoryRow>>,
     /// Signalé quand le fil d'écriture a terminé.
@@ -391,7 +393,7 @@ fn unix_ms() -> i64 {
 impl Recorder {
     /// `flush` : délai entre deux écritures groupées (30 secondes en usage normal).
     pub fn new(path: PathBuf, flush: Duration) -> Recorder {
-        Recorder { path, flush, enabled: false, sender: None, done: None, shared: Arc::new(Shared::default()) }
+        Recorder { path, flush, retry: Duration::from_secs(5), enabled: false, sender: None, done: None, shared: Arc::new(Shared::default()) }
     }
 
     /// Réglages de l'onglet Historique ; le fil d'écriture ne démarre qu'à la première activation.
@@ -401,9 +403,9 @@ impl Recorder {
         if enabled && self.sender.is_none() && self.done.is_none() {
             let (sender, receiver) = sync_channel(256);
             let (done_sender, done) = sync_channel(1);
-            let (path, flush, shared) = (self.path.clone(), self.flush, self.shared.clone());
+            let (path, flush, retry, shared) = (self.path.clone(), self.flush, self.retry, self.shared.clone());
             std::thread::spawn(move || {
-                write_loop(&path, flush, receiver, &shared);
+                write_loop(&path, flush, retry, receiver, &shared);
                 let _ = done_sender.send(());
             });
             (self.sender, self.done) = (Some(sender), Some(done));
@@ -437,7 +439,8 @@ impl Recorder {
 
     pub fn status(&self) -> String {
         match self.error() {
-            Some(error) => format!("Enregistrement arrêté : {error}"),
+            Some(error) if self.shared.failed.load(Ordering::Relaxed) => format!("Enregistrement arrêté : {error}"),
+            Some(error) => format!("Enregistrement en échec, nouveaux essais en cours : {error}"),
             None if !self.enabled => "Historique désactivé".to_string(),
             None => format!("{} mesures enregistrées • {} perdues", grouped(self.stored()), grouped(self.dropped())),
         }
@@ -458,50 +461,109 @@ impl Drop for Recorder {
     }
 }
 
-fn write_loop(path: &Path, flush: Duration, receiver: Receiver<HistoryRow>, shared: &Shared) {
-    let mut batch: Vec<HistoryRow> = Vec::with_capacity(128);
-    let result = (|| -> Result<(), String> {
-        let session = format!("{:032x}", windows::core::GUID::new().map_err(|error| error.message())?.to_u128());
-        let mut writer = Writer::open(path, &session)?;
-        let (mut last_flush, mut last_prune_day, mut previous_retention) = (Instant::now(), i64::MIN, 0);
-        loop {
-            // Sans lot en attente, le fil dort jusqu'à la prochaine mesure.
-            let received = if batch.is_empty() {
-                receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                receiver.recv_timeout(flush.saturating_sub(last_flush.elapsed()).max(Duration::from_millis(1)))
-            };
-            let closing = matches!(received, Err(RecvTimeoutError::Disconnected));
-            if let Ok(row) = received {
-                if batch.is_empty() {
-                    last_flush = Instant::now();
-                }
-                batch.push(row);
+/// Mesures gardées en attente pendant qu'une écriture échoue (environ 34 minutes à une mesure par
+/// seconde) ; au-delà, les plus anciennes sont comptées perdues.
+const MAX_PENDING: usize = 2048;
+/// Après un échec, les essais s'espacent jusqu'à soixante fois le premier délai.
+const MAX_RETRY_FACTOR: u32 = 60;
+
+/// Ce que le fil d'écriture garde d'un lot à l'autre.
+struct WriteState {
+    /// Connexion ouverte au premier lot, et rouverte après une erreur.
+    writer: Option<Writer>,
+    last_prune_day: i64,
+    previous_retention: i32,
+}
+
+/// Écrit un lot : ouverture de la base si besoin, purge éventuelle, insertion dans une transaction.
+fn write_batch(path: &Path, session: &str, state: &mut WriteState, batch: &[HistoryRow], shared: &Shared) -> Result<(), String> {
+    if state.writer.is_none() {
+        state.writer = Some(Writer::open(path, session)?);
+    }
+    let Some(writer) = state.writer.as_mut() else { return Err("SQLite : base non ouverte.".into()) };
+    // Purge une fois par jour, et dès que la durée de conservation change.
+    let (days, today) = (shared.retention_days.load(Ordering::Relaxed), unix_ms().div_euclid(86_400_000));
+    if state.last_prune_day != today || days != state.previous_retention {
+        writer.prune(unix_ms() - days as i64 * 86_400_000)?;
+        (state.last_prune_day, state.previous_retention) = (today, days);
+    }
+    writer.insert(batch)
+}
+
+fn write_loop(path: &Path, flush: Duration, retry: Duration, receiver: Receiver<HistoryRow>, shared: &Shared) {
+    let session = match windows::core::GUID::new() {
+        Ok(guid) => format!("{:032x}", guid.to_u128()),
+        Err(error) => {
+            // Sans identifiant de session, rien ne peut être écrit : arrêt jusqu'au prochain lancement.
+            crate::log::write(&format!("Historique : enregistrement impossible ({})", error.message()));
+            if let Ok(mut slot) = shared.error.lock() {
+                *slot = Some(error.message());
             }
-            if !batch.is_empty() && (closing || batch.len() >= 128 || last_flush.elapsed() >= flush) {
-                // Purge une fois par jour, et dès que la durée de conservation change.
-                let (days, today) = (shared.retention_days.load(Ordering::Relaxed), unix_ms().div_euclid(86_400_000));
-                if last_prune_day != today || days != previous_retention {
-                    writer.prune(unix_ms() - days as i64 * 86_400_000)?;
-                    (last_prune_day, previous_retention) = (today, days);
-                }
-                writer.insert(&batch)?;
-                shared.stored.fetch_add(batch.len() as u64, Ordering::Relaxed);
-                batch.clear();
+            shared.failed.store(true, Ordering::Relaxed);
+            return;
+        }
+    };
+    let mut batch: Vec<HistoryRow> = Vec::with_capacity(128);
+    let mut state = WriteState { writer: None, last_prune_day: i64::MIN, previous_retention: 0 };
+    let mut last_flush = Instant::now();
+    // Après un échec : instant du prochain essai, et délai avant le suivant.
+    let (mut retry_at, mut delay): (Option<Instant>, Duration) = (None, retry);
+    loop {
+        // Sans lot en attente, le fil dort jusqu'à la prochaine mesure.
+        let received = if batch.is_empty() {
+            receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            let wait = retry_at.map_or_else(|| flush.saturating_sub(last_flush.elapsed()), |at| at.saturating_duration_since(Instant::now()));
+            receiver.recv_timeout(wait.max(Duration::from_millis(1)))
+        };
+        let closing = matches!(received, Err(RecvTimeoutError::Disconnected));
+        if let Ok(row) = received {
+            if batch.is_empty() {
                 last_flush = Instant::now();
             }
-            if closing {
-                return Ok(());
+            if batch.len() >= MAX_PENDING {
+                batch.remove(0);
+                shared.dropped.fetch_add(1, Ordering::Relaxed);
+            }
+            batch.push(row);
+        }
+        let due = retry_at.map_or_else(|| batch.len() >= 128 || last_flush.elapsed() >= flush, |at| Instant::now() >= at);
+        if !batch.is_empty() && (closing || due) {
+            match write_batch(path, &session, &mut state, &batch, shared) {
+                Ok(()) => {
+                    shared.stored.fetch_add(batch.len() as u64, Ordering::Relaxed);
+                    if retry_at.take().is_some() {
+                        crate::log::write(&format!("Historique : enregistrement repris, {} mesures en attente écrites", batch.len()));
+                        if let Ok(mut slot) = shared.error.lock() {
+                            *slot = None;
+                        }
+                        delay = retry;
+                    }
+                    batch.clear();
+                    last_flush = Instant::now();
+                }
+                Err(error) => {
+                    // Le lot est gardé ; la connexion sera rouverte au prochain essai. Seul le
+                    // premier échec d'une série est noté dans le journal.
+                    state.writer = None;
+                    if retry_at.is_none() {
+                        crate::log::write(&format!("Historique : échec d'écriture, nouveaux essais à venir — {error}"));
+                    }
+                    if let Ok(mut slot) = shared.error.lock() {
+                        *slot = Some(error);
+                    }
+                    retry_at = Some(Instant::now() + delay);
+                    delay = (delay * 2).min(retry * MAX_RETRY_FACTOR);
+                }
             }
         }
-    })();
-    if let Err(error) = result {
-        // Enregistrement arrêté jusqu'au prochain lancement : tout ce qui restait est compté perdu.
-        if let Ok(mut slot) = shared.error.lock() {
-            *slot = Some(error);
+        if closing {
+            if !batch.is_empty() {
+                crate::log::write(&format!("Historique : {} mesures non écrites à la fermeture", batch.len()));
+                shared.dropped.fetch_add(batch.len() as u64, Ordering::Relaxed);
+            }
+            return;
         }
-        shared.failed.store(true, Ordering::Relaxed);
-        shared.dropped.fetch_add(batch.len() as u64 + receiver.try_iter().count() as u64, Ordering::Relaxed);
     }
 }
 
@@ -829,24 +891,54 @@ mod tests {
     }
 
     #[test]
-    fn base_inaccessible_arrete_l_enregistrement() {
+    fn base_inaccessible_puis_reprise_sans_perte() {
         let folder = Folder::new("inaccessible");
-        // Le chemin de la base est un dossier : l'ouverture échoue.
-        let mut recorder = Recorder::new(folder.0.clone(), Duration::from_millis(20));
+        // Un fichier occupe la place du dossier de la base : l'ouverture échoue.
+        let obstacle = folder.0.join("bloque");
+        std::fs::write(&obstacle, "").unwrap();
+        let path = obstacle.join("traffic.sqlite");
+        let mut recorder = Recorder::new(path.clone(), Duration::from_millis(20));
+        recorder.retry = Duration::from_millis(20);
         recorder.configure(true, 7);
-        let sample = Sample { time: 1.0, elapsed: 1.0, ..Sample::default() };
+        let now = unix_ms() as f64 / 1000.0;
+        let mut sent = 0;
         for _ in 0..200 {
-            recorder.record(&sample, "{a}", "Carte", 1000);
+            recorder.record(&Sample { time: now + sent as f64, elapsed: 1.0, ..Sample::default() }, "{a}", "Carte", 1000);
+            sent += 1;
             if recorder.error().is_some() {
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(recorder.status().starts_with("Enregistrement arrêté : "), "{}", recorder.status());
-        let dropped = recorder.dropped();
-        recorder.record(&sample, "{a}", "Carte", 1000);
-        assert_eq!((recorder.stored(), recorder.dropped()), (0, dropped + 1), "chaque mesure suivante est comptée perdue");
+        assert!(recorder.status().starts_with("Enregistrement en échec, nouveaux essais en cours : "), "{}", recorder.status());
+        assert_eq!((recorder.stored(), recorder.dropped()), (0, 0), "les mesures attendent, aucune n'est perdue");
+        // L'obstacle disparaît : l'essai suivant écrit tout ce qui attendait, et l'erreur s'efface.
+        std::fs::remove_file(&obstacle).unwrap();
+        for _ in 0..400 {
+            if recorder.stored() == sent {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!((recorder.stored(), recorder.dropped(), recorder.error()), (sent, 0, None));
+        recorder.record(&Sample { time: now + 500.0, elapsed: 1.0, ..Sample::default() }, "{a}", "Carte", 1000);
         recorder.close();
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM samples"), sent as i64 + 1);
+    }
+
+    #[test]
+    fn base_toujours_inaccessible_mesures_comptees_perdues_a_la_fermeture() {
+        let folder = Folder::new("perdues");
+        // Le chemin de la base est un dossier : l'ouverture échoue toujours.
+        let mut recorder = Recorder::new(folder.0.clone(), Duration::from_millis(20));
+        recorder.retry = Duration::from_millis(20);
+        recorder.configure(true, 7);
+        for i in 0..3 {
+            recorder.record(&Sample { time: i as f64, elapsed: 1.0, ..Sample::default() }, "{a}", "Carte", 1000);
+        }
+        recorder.close();
+        assert_eq!((recorder.stored(), recorder.dropped()), (0, 3));
+        assert!(recorder.error().is_some());
     }
 
     #[test]

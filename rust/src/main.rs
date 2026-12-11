@@ -4,6 +4,7 @@
 mod export;
 mod gdip;
 mod history;
+mod log;
 mod monitor;
 mod placement;
 mod public_ip;
@@ -110,8 +111,12 @@ fn run() -> i32 {
         (argument(&arguments, "--diagnostic-settings").map_or_else(Settings::create_defaults, |path| Settings::load(&path)), None)
     } else {
         let path = settings::settings_path(&folder);
+        // Le journal n'existe qu'en usage normal, dans le dossier des données (réelles ou d'essai).
+        log::start(folder.join("minidebit.log"));
+        log::write(&format!("Démarrage de MiniDébit {}", widget::VERSION));
         let (settings, warning) = Settings::load_or_recover(&path);
         if let Some(warning) = warning {
+            log::write(&warning);
             let (text, title) = (gdip::wide(&warning), gdip::wide("MiniDébit"));
             unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONWARNING) };
         }
@@ -144,6 +149,7 @@ fn run() -> i32 {
             activation: handles.map(|(_, activation)| activation),
         })
     };
+    log::write(&format!("Arrêt normal (code {code})"));
     if let Some((mutex, _)) = handles {
         unsafe {
             let _ = ReleaseMutex(mutex);

@@ -1348,6 +1348,7 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             if wparam.0 != 0 {
                 // Windows s'arrête ou la session se ferme : le dernier lot de mesures est écrit
                 // (attente bornée), puis les réglages ; WM_CLOSE n'arrivera pas.
+                crate::log::write("Fermeture de session Windows");
                 with_app(|app| {
                     if let Some(recorder) = app.recorder.as_mut() {
                         recorder.close();
