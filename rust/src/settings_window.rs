@@ -390,6 +390,7 @@ struct State {
     font_description: HWND,
     store_enabled: HWND,
     retention: Number,
+    hourly_retention: Number,
     frame_enabled: HWND,
     frame_width: Number,
     frame_style: HWND,
@@ -420,7 +421,7 @@ pub fn handle() -> Option<HWND> {
 }
 
 impl State {
-    fn numbers(&self) -> [&Number; 9] {
+    fn numbers(&self) -> [&Number; 10] {
         [
             &self.interval,
             &self.history,
@@ -430,6 +431,7 @@ impl State {
             &self.fill_opacity,
             &self.margin,
             &self.retention,
+            &self.hourly_retention,
             &self.frame_width,
         ]
     }
@@ -479,6 +481,7 @@ impl State {
         draft.frame.style = combo_index(self.frame_style);
         draft.storage.enabled = checked(self.store_enabled);
         draft.storage.retention_days = self.retention.value().round() as i32;
+        draft.storage.hourly_retention_days = self.hourly_retention.value().round() as i32;
     }
 
     /// Après tout changement : couleurs automatiques, contrôles grisés, descriptions et aperçus.
@@ -504,6 +507,7 @@ impl State {
         self.frame_width.enable(frame);
         enable(self.frame_style, frame);
         self.retention.enable(checked(self.store_enabled));
+        self.hourly_retention.enable(checked(self.store_enabled));
 
         let describe = |family: &str, pixels: f64| {
             format!("Police sélectionnée : {family} · {} pt", units::trimmed(pixels * 72.0 / 96.0, 1, units::decimal_separator()))
@@ -1155,20 +1159,22 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
     ui.page = 3;
     let cell = ui.row(0, 40, "Historique SQLite");
     let store_enabled = ui.check(cell, "Conserver chaque mesure", settings.storage.enabled);
-    let cell = ui.row(1, 40, "Conservation (jours)");
+    let cell = ui.row(1, 40, "Mesures (jours)");
     let retention = ui.number(cell, 1.0, 90.0, settings.storage.retention_days as f64, 1.0, 0);
+    let cell = ui.row(2, 40, "Totaux par heure (jours)");
+    let hourly_retention = ui.number(cell, 90.0, 3650.0, settings.storage.hourly_retention_days as f64, 10.0, 0);
     ui.hint(
-        "Toutes les mesures sont conservées, à la fréquence configurée.\n\nLes écritures sont regroupées toutes les 30 secondes environ,\nen arrière-plan, avec un tampon borné.\n\nDonnées : horodatage, interface, débits, volumes et durée mesurée.\nLe contenu du trafic n’est pas enregistré.",
+        "Toutes les mesures sont conservées, à la fréquence configurée.\nLes totaux par heure, bien plus légers, servent à la fenêtre\nConsommation au-delà de la durée des mesures.\n\nLes écritures sont regroupées toutes les 30 secondes environ,\nen arrière-plan, avec un tampon borné.\n\nDonnées : horodatage, interface, débits, volumes et durée mesurée.\nLe contenu du trafic n’est pas enregistré.",
         12,
-        112,
+        150,
         476,
-        155,
+        178,
     );
-    ui.label("Base locale :", 12, 282, 476, 20);
+    ui.label("Base locale :", 12, 338, 476, 20);
     let id = ui.id();
-    ui.create(w!("EDIT"), history_path, (ES_AUTOHSCROLL | ES_READONLY) as u32 | WS_TABSTOP.0, true, PAGE.0 + 12, PAGE.1 + 309, 476, 24, id);
+    ui.create(w!("EDIT"), history_path, (ES_AUTOHSCROLL | ES_READONLY) as u32 | WS_TABSTOP.0, true, PAGE.0 + 12, PAGE.1 + 363, 476, 24, id);
     // État de l'enregistrement au moment de l'ouverture.
-    ui.label(storage_status, 12, 353, 476, 100);
+    ui.label(storage_status, 12, 400, 476, 100);
 
     // Cadre.
     ui.page = 4;
@@ -1255,6 +1261,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
         font_description,
         store_enabled,
         retention,
+        hourly_retention,
         frame_enabled,
         frame_width,
         frame_style,

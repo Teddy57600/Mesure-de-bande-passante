@@ -23,6 +23,10 @@
 #   reglages-reprise.json   réglages de ces essais : période de 5 min
 #   consommation-copie.*, reprise-copie.*   avec -CopieBaseReelle seulement : mêmes essais sur une copie
 #                           de la base réelle, faite par l'API de sauvegarde SQLite, supprimée ensuite
+#   consommation-copie-avant.*, consommation-copie-apres.*   la vue 90 j de cette copie, avant puis après
+#                           le passage du widget (qui y crée les totaux par heure) : mêmes totaux jour par jour
+# Chaque capture de Consommation sur une base a deux voisins : .txt (nombre de mesures lues) et .csv
+# (totaux barre par barre). Après chaque essai qui écrit, les totaux par heure sont contrôlés contre les mesures.
 # Sans -CopieBaseReelle, l'historique réel n'est jamais ouvert.
 # L'instance unique se vérifie à part, sur un dossier de données d'essai :
 #   scripts\verifier-instance-unique.ps1 -DataDir <dossier jetable>
@@ -131,12 +135,40 @@ function Assert-RowsKept([string]$Name, [string]$Database, $Before, [long]$Since
     if ($kept.Count -ne $Before.Count -or $kept.Hash -ne $Before.Hash) { throw "$Name : des mesures existantes ont été perdues ou modifiées ($($kept.Count) sur $($Before.Count))." }
     (Get-Rows $Database).Count - (Get-Rows $Database $Before.MaxId).Count
 }
+# Totaux par heure (version 2.2.0) : chaque heure mesurée a son total, égal à la somme de ses mesures.
+function Assert-Hourly([string]$Name, [string]$Database) {
+    $parts = (& $python -I $maker horaire $Database) -split ' '
+    if ($LASTEXITCODE -or $parts.Count -ne 2 -or [int]$parts[1] -lt 1) { throw "$Name : totaux par heure absents ou différents des mesures." }
+    [int]$parts[1]
+}
+# Deux lectures de Consommation de la même base : les barres terminées avant la première lecture ont
+# les mêmes totaux ; celles qui la contiennent n'ont pu que grandir. Renvoie le nombre de barres comparées qui ont des mesures.
+function Compare-Usage([string]$Before, [string]$After, [DateTimeOffset]$ReadAt) {
+    $later = @{}
+    Import-Csv "$results\$After.png.csv" -Delimiter ';' | ForEach-Object { $later[$_.debut] = $_ }
+    $compared = 0
+    foreach ($row in Import-Csv "$results\$Before.png.csv" -Delimiter ';') {
+        $other = $later[$row.debut]
+        if (-not $other) { continue }
+        if ([DateTimeOffset]::Parse($row.fin, [cultureinfo]::InvariantCulture) -gt $ReadAt) {
+            if ([long]$other.mesures -lt [long]$row.mesures) { throw "Consommation : la barre $($row.debut) a perdu des mesures." }
+            continue
+        }
+        foreach ($column in 'reception_octets', 'envoi_octets', 'pic_reception_octets_par_seconde', 'pic_envoi_octets_par_seconde', 'mesures') {
+            if ($row.$column -ne $other.$column) { throw "Consommation : $column de la barre $($row.debut) vaut $($other.$column) après, $($row.$column) avant." }
+        }
+        $gap = [double]::Parse($row.duree_mesuree_secondes, [cultureinfo]::InvariantCulture) - [double]::Parse($other.duree_mesuree_secondes, [cultureinfo]::InvariantCulture)
+        if ([math]::Abs($gap) -gt 0.01) { throw "Consommation : durée mesurée de la barre $($row.debut) différente." }
+        if ([long]$row.mesures -gt 0) { $compared++ }
+    }
+    $compared
+}
 # Fenêtre Consommation lisant une base, seule : lecture pure, le dossier doit rester identique à l'octet.
 function Test-Usage([string]$Name, [string]$Database, [string]$View) {
     $folder = Split-Path $Database
     $before = Get-FolderState $folder
     $image = "$results\$Name.png"
-    Remove-Item $image, "$image.txt" -ErrorAction SilentlyContinue
+    Remove-Item $image, "$image.txt", "$image.csv" -ErrorAction SilentlyContinue
     Invoke-Diagnostic @('--capture-usage', "`"$image`"", '--usage-view', $View, '--history-db', "`"$Database`"") 25
     Test-Capture $image
     if (Compare-Object $before @(Get-FolderState $folder)) { throw "$Name : la base ou son dossier a changé pendant la lecture." }
@@ -160,7 +192,8 @@ function Test-Restore([string]$Name, [string]$Database, [int]$Expected, [long]$S
     # Une mesure par seconde pendant 32 s ; la première, sans durée, n'est pas enregistrée.
     if ($added -lt 25 -or $added -gt 40) { throw "$Name : $added mesures ajoutées au lieu d'une trentaine." }
     if ((Get-Rows $Database).Format -ne 2) { throw "$Name : la base n'est pas au format 2 après l'essai." }
-    "$Name : $($read.RestoredSamples) mesures reprises, $added enregistrées, $($before.Count) mesures existantes intactes ; capture $image"
+    $hours = Assert-Hourly $Name $Database
+    "$Name : $($read.RestoredSamples) mesures reprises, $added enregistrées, $($before.Count) mesures existantes intactes, totaux par heure exacts ($hours heures) ; capture $image"
 }
 # La base d'essai couvre 280 s : la période affichée est portée à 5 min pour la reprendre en entier.
 $period = "$results\reglages-reprise.json"
@@ -193,6 +226,7 @@ try {
             $failed = @($check.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object Name)
             if ($failed.Count -gt 0 -or $null -eq $check.RestoredOnLongerPeriod) { throw "Contrôle de la reprise en échec : $($failed -join ', ')" }
             Assert-RowsKept 'Contrôle de la reprise' $database $before | Out-Null
+            Assert-Hourly 'Contrôle de la reprise' $database | Out-Null
             "Contrôle de la reprise : $(@($check.PSObject.Properties).Count - 1) points vérifiés, dont 7 propres à la reprise ; mesures existantes intactes."
         }
     }
@@ -207,7 +241,8 @@ try {
     Invoke-Diagnostic @('--smoke-report', "`"$report`"", '--history-db', "`"$new\traffic.sqlite`"") 50
     $written = Get-Rows "$new\traffic.sqlite"
     if ($written.Count -lt 25 -or $written.Format -ne 2 -or $written.Sessions -ne 1) { throw "Base neuve : $($written.Count) mesures, format $($written.Format)." }
-    "Base neuve : créée au format 2, $($written.Count) mesures enregistrées en 32 s (une session)."
+    Assert-Hourly 'Base neuve' "$new\traffic.sqlite" | Out-Null
+    "Base neuve : créée au format 2, $($written.Count) mesures enregistrées en 32 s (une session), totaux par heure exacts."
     if ($CopieBaseReelle) {
         $folder = "$work\copie"
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
@@ -215,10 +250,18 @@ try {
         if ($LASTEXITCODE) { throw 'Copie de la base réelle impossible.' }
         $read = Test-Usage 'consommation-copie' "$folder\traffic.sqlite" 'month'
         "consommation-copie : $read mesures lues sur 30 j ($((Get-Content "$results\consommation-copie.png.txt" -Raw) -replace '^.*samples, ', '')), copie inchangée à l'octet."
+        # Totaux jour par jour sur 90 j, avant que le widget n'écrive dans la copie.
+        $readAt = [DateTimeOffset]::UtcNow
+        Test-Usage 'consommation-copie-avant' "$folder\traffic.sqlite" 'quarter' | Out-Null
         # Le widget écrit dans la copie : sa purge retire ce qui dépasse 7 jours, d'où la comparaison
         # limitée aux mesures de moins de 6 jours.
         $since = [DateTimeOffset]::UtcNow.AddDays(-6).ToUnixTimeMilliseconds()
         Test-Restore 'reprise-copie' "$folder\traffic.sqlite" -1 $since
+        # Après : les jours passés sont lus dans les totaux par heure, et doivent donner les mêmes volumes.
+        Test-Usage 'consommation-copie-apres' "$folder\traffic.sqlite" 'quarter' | Out-Null
+        $days = Compare-Usage 'consommation-copie-avant' 'consommation-copie-apres' $readAt
+        if ($days -lt 1) { throw 'Consommation de la copie : aucun jour à comparer.' }
+        "consommation-copie : totaux identiques avant et après la création des totaux par heure, sur $days jours terminés avec mesures."
     }
 }
 finally { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }

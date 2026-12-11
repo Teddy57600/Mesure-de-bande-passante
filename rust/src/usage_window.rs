@@ -38,7 +38,7 @@ pub enum Source {
     Unavailable(String),
 }
 
-/// Réglages de l'historique : ils disent ce que la base contient.
+/// Réglages de l'historique : ils disent ce que la base contient. `days` : conservation des totaux par heure.
 #[derive(Clone, Copy)]
 pub struct Retention {
     pub enabled: bool,
@@ -216,6 +216,8 @@ impl State {
                     report.error.as_deref().unwrap_or("none")
                 );
                 let _ = std::fs::write(format!("{}.txt", capture.path.display()), note);
+                // Les totaux barre par barre, pour comparer deux lectures de la même base.
+                let _ = std::fs::write(format!("{}.csv", capture.path.display()), usage::csv(&report, &WindowsZone));
             }
             self.report = Some(report);
             self.loading = false;
@@ -270,7 +272,7 @@ impl State {
         g.fill_ellipse(down.opaque(), rect(13.0, 14.0, 6.0, 6.0));
         segments(g, 25.0, 8.0, 20.0, &[("MINIDÉBIT", foreground.opaque(), &fonts.title), ("  CONSOMMATION", muted.opaque(), &fonts.title)]);
         let caption = if self.retention.enabled {
-            format!("Historique conservé {} jours · volumes de toutes les cartes mesurées", self.retention.days)
+            format!("Totaux par heure conservés {} jours · volumes de toutes les cartes mesurées", self.retention.days)
         } else {
             "Historique désactivé : aucune nouvelle mesure n’est enregistrée (Paramètres → Historique)".to_string()
         };
@@ -283,14 +285,10 @@ impl State {
         text(g, "×", &fonts.title, cross.opaque(), close_place(), ALIGN_CENTER);
 
         let card_width = (w - 28.0 - 16.0) / 3.0;
-        // Un total ne peut pas couvrir plus de jours que l'historique n'en conserve : la carte le dit.
-        let last = |days: i32| {
-            if self.retention.days < days { format!("{days} DERNIERS JOURS · {} J CONSERVÉS", self.retention.days) } else { format!("{days} DERNIERS JOURS") }
-        };
         let report = self.report.as_ref();
         self.card(g, rect(14.0, 54.0, card_width, 64.0), "AUJOURD’HUI", report.map(|r| r.today));
-        self.card(g, rect(14.0 + card_width + 8.0, 54.0, card_width, 64.0), &last(7), report.map(|r| r.week));
-        self.card(g, rect(14.0 + 2.0 * (card_width + 8.0), 54.0, card_width, 64.0), &last(30), report.map(|r| r.month));
+        self.card(g, rect(14.0 + card_width + 8.0, 54.0, card_width, 64.0), "7 DERNIERS JOURS", report.map(|r| r.week));
+        self.card(g, rect(14.0 + 2.0 * (card_width + 8.0), 54.0, card_width, 64.0), "30 DERNIERS JOURS", report.map(|r| r.month));
 
         for (index, view) in VIEWS.iter().enumerate() {
             self.pill(g, pill_place(index), &view.title().to_uppercase(), self.hover_pill == index as i32, *view == self.view);
@@ -725,7 +723,7 @@ pub fn apply_settings(settings: &Settings) {
     let Some(hwnd) = handle() else { return };
     with_state(|state| {
         state.settings = settings.clone();
-        state.retention = Retention { enabled: settings.storage.enabled, days: settings.storage.retention_days };
+        state.retention = Retention { enabled: settings.storage.enabled, days: settings.storage.hourly_retention_days };
         state.render();
     });
     unsafe {

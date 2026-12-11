@@ -134,48 +134,122 @@ impl Database {
     }
 }
 
+impl Total {
+    /// Ajoute une autre période : les volumes s'additionnent, le pic est le plus haut des deux.
+    pub fn add(&mut self, other: &Total) {
+        self.received += other.received;
+        self.sent += other.sent;
+        self.peak_down = self.peak_down.max(other.peak_down);
+        self.peak_up = self.peak_up.max(other.peak_up);
+        self.seconds += other.seconds;
+        self.samples += other.samples;
+    }
+}
+
+const HOUR_MS: i64 = 3_600_000;
+
+/// Requête de totaux sur une période `[début, fin[` : six colonnes, dans l'ordre de `Total`.
+struct Statement<'a> {
+    database: &'a Database,
+    handle: *mut c_void,
+}
+
+impl Statement<'_> {
+    fn total(&self, from: i64, to: i64) -> Result<Total, String> {
+        let (database, statement) = (self.database, self.handle);
+        unsafe {
+            database.check(sqlite3_bind_int64(statement, 1, from))?;
+            database.check(sqlite3_bind_int64(statement, 2, to))?;
+            let result = sqlite3_step(statement);
+            let total = if result == ROW {
+                Total {
+                    received: sqlite3_column_double(statement, 0),
+                    sent: sqlite3_column_double(statement, 1),
+                    peak_down: sqlite3_column_double(statement, 2),
+                    peak_up: sqlite3_column_double(statement, 3),
+                    seconds: sqlite3_column_double(statement, 4),
+                    samples: sqlite3_column_int64(statement, 5),
+                }
+            } else {
+                Total::default()
+            };
+            sqlite3_reset(statement);
+            if result != ROW && result != DONE {
+                database.check(result)?;
+            }
+            Ok(total)
+        }
+    }
+}
+
+impl Drop for Statement<'_> {
+    fn drop(&mut self) {
+        unsafe { sqlite3_finalize(self.handle) };
+    }
+}
+
 impl Database {
+    fn prepare(&self, sql: &str) -> Result<Statement<'_>, String> {
+        let sql = CString::new(sql).map_err(|_| "requête illisible")?;
+        let mut handle = std::ptr::null_mut();
+        self.check(unsafe { sqlite3_prepare_v2(self.handle, sql.as_ptr(), -1, &mut handle, std::ptr::null_mut()) })?;
+        Ok(Statement { database: self, handle })
+    }
+
     /// Totaux de chaque période `[début, fin[` (millisecondes UTC), toutes cartes confondues.
-    /// Une requête indexée courte par période : l'enregistreur C# n'est jamais bloqué longtemps.
-    pub fn usage(&self, ranges: &[(i64, i64)]) -> Result<Vec<Total>, String> {
+    /// Des requêtes indexées courtes : l'enregistreur n'est jamais bloqué longtemps.
+    ///
+    /// Avec la table `hourly` (à partir de la version 2.2.0), les heures UTC entières passées
+    /// viennent des totaux par heure, qui vivent plus longtemps que les mesures ; l'heure en cours
+    /// et les morceaux d'heure au bord d'une période (fuseau décalé de 30 ou 45 minutes) viennent
+    /// des mesures. Sans cette table, tout vient des mesures, comme avant.
+    pub fn usage(&self, ranges: &[(i64, i64)], now_ms: i64) -> Result<Vec<Total>, String> {
+        let exists = |name: &CStr| self.count(name).map(|count| count > 0);
         // Une base pas encore convertie garde la table unique du format 1.
-        let table = if self.count(c"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='samples'")? > 0 { "samples" } else { "measurements" };
-        let sql = format!(
+        let table = if exists(c"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='samples'")? { "samples" } else { "measurements" };
+        let raw = self.prepare(&format!(
             "SELECT COALESCE(SUM(received_bytes),0), COALESCE(SUM(sent_bytes),0), COALESCE(MAX(received_bytes/elapsed_seconds),0), \
              COALESCE(MAX(sent_bytes/elapsed_seconds),0), COALESCE(SUM(elapsed_seconds),0), COUNT(*) FROM {table} \
              WHERE timestamp_utc_ms >= ? AND timestamp_utc_ms < ?"
-        );
-        let sql = CString::new(sql).map_err(|_| "requête illisible")?;
-        let mut statement = std::ptr::null_mut();
-        self.check(unsafe { sqlite3_prepare_v2(self.handle, sql.as_ptr(), -1, &mut statement, std::ptr::null_mut()) })?;
-        let read = (|| unsafe {
-            let mut totals = Vec::with_capacity(ranges.len());
-            for &(from, to) in ranges {
-                self.check(sqlite3_bind_int64(statement, 1, from))?;
-                self.check(sqlite3_bind_int64(statement, 2, to))?;
-                let result = sqlite3_step(statement);
-                let total = if result == ROW {
-                    Total {
-                        received: sqlite3_column_double(statement, 0),
-                        sent: sqlite3_column_double(statement, 1),
-                        peak_down: sqlite3_column_double(statement, 2),
-                        peak_up: sqlite3_column_double(statement, 3),
-                        seconds: sqlite3_column_double(statement, 4),
-                        samples: sqlite3_column_int64(statement, 5),
+        ))?;
+        let hourly = if table == "samples" && exists(c"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='hourly'")? {
+            // Les totaux par heure servent jusqu'à leur dernière heure, et jamais pour l'heure en
+            // cours : ce qu'une version antérieure aurait écrit depuis sans les tenir à jour est
+            // lu dans les mesures.
+            let after_last = self.count(c"SELECT COALESCE(MAX(hour_utc_ms) + 3600000, 0) FROM hourly")?;
+            let statement = self.prepare(
+                "SELECT COALESCE(SUM(received_bytes),0), COALESCE(SUM(sent_bytes),0), COALESCE(MAX(peak_down_bytes_per_second),0), \
+                 COALESCE(MAX(peak_up_bytes_per_second),0), COALESCE(SUM(elapsed_seconds),0), COALESCE(SUM(samples),0) FROM hourly \
+                 WHERE hour_utc_ms >= ? AND hour_utc_ms < ?",
+            )?;
+            Some((statement, after_last.min(now_ms - now_ms.rem_euclid(HOUR_MS))))
+        } else {
+            None
+        };
+        let mut totals = Vec::with_capacity(ranges.len());
+        for &(from, to) in ranges {
+            let total = match &hourly {
+                Some((statement, raw_from)) => {
+                    // Heures entières de la période : de `first` à `last`.
+                    let (first, last) = (from + (-from).rem_euclid(HOUR_MS), (to - to.rem_euclid(HOUR_MS)).min(*raw_from));
+                    if first < last {
+                        let mut total = statement.total(first, last)?;
+                        if from < first {
+                            total.add(&raw.total(from, first)?);
+                        }
+                        if last < to {
+                            total.add(&raw.total(last, to)?);
+                        }
+                        total
+                    } else {
+                        raw.total(from, to)?
                     }
-                } else {
-                    Total::default()
-                };
-                sqlite3_reset(statement);
-                if result != ROW && result != DONE {
-                    self.check(result)?;
                 }
-                totals.push(total);
-            }
-            Ok(totals)
-        })();
-        unsafe { sqlite3_finalize(statement) };
-        read
+                None => raw.total(from, to)?,
+            };
+            totals.push(total);
+        }
+        Ok(totals)
     }
 
     fn count(&self, sql: &CStr) -> Result<i64, String> {
@@ -241,7 +315,31 @@ const TABLES: &str = "
     CREATE TABLE IF NOT EXISTS sources (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, adapter_id TEXT NOT NULL,
         adapter_name TEXT NOT NULL, interval_ms INTEGER NOT NULL, UNIQUE(session_id, adapter_id, adapter_name, interval_ms));
     CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY, timestamp_utc_ms INTEGER NOT NULL, source_id INTEGER NOT NULL,
-        elapsed_seconds REAL NOT NULL, received_bytes INTEGER NOT NULL, sent_bytes INTEGER NOT NULL);";
+        elapsed_seconds REAL NOT NULL, received_bytes INTEGER NOT NULL, sent_bytes INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS hourly (hour_utc_ms INTEGER NOT NULL, adapter_id TEXT NOT NULL, received_bytes INTEGER NOT NULL,
+        sent_bytes INTEGER NOT NULL, peak_down_bytes_per_second REAL NOT NULL, peak_up_bytes_per_second REAL NOT NULL,
+        elapsed_seconds REAL NOT NULL, samples INTEGER NOT NULL, PRIMARY KEY (hour_utc_ms, adapter_id)) WITHOUT ROWID;";
+// Totaux par heure UTC et par carte (version 2.2.0), gardés plus longtemps que les mesures pour la
+// fenêtre Consommation. Ajout pur : `samples`, `sources` et la vue `measurements` ne changent pas,
+// une version antérieure lit et écrit la base sans voir cette table. La carte y est en texte, car
+// la purge retire de `sources` les cartes qui n'ont plus de mesure.
+//
+// Pas de double comptage : un total n'est jamais augmenté d'un lot. Chaque heure touchée est
+// recalculée en entier à partir de ses mesures, et la ligne garde, colonne par colonne, la plus
+// grande des deux valeurs. Recalculer deux fois la même heure donne donc le même résultat ; une
+// heure dont la purge a déjà retiré une partie des mesures garde son total complet ; et les
+// mesures qu'une version antérieure a écrites sans tenir les totaux sont rattrapées à l'ouverture.
+const AGGREGATE: &CStr = c"INSERT INTO hourly(hour_utc_ms, adapter_id, received_bytes, sent_bytes, peak_down_bytes_per_second,
+        peak_up_bytes_per_second, elapsed_seconds, samples)
+    SELECT m.timestamp_utc_ms - m.timestamp_utc_ms % 3600000, s.adapter_id, SUM(m.received_bytes), SUM(m.sent_bytes),
+        COALESCE(MAX(m.received_bytes / m.elapsed_seconds), 0), COALESCE(MAX(m.sent_bytes / m.elapsed_seconds), 0),
+        SUM(m.elapsed_seconds), COUNT(*)
+    FROM samples m JOIN sources s ON s.id = m.source_id WHERE m.timestamp_utc_ms >= ? GROUP BY 1, 2
+    ON CONFLICT(hour_utc_ms, adapter_id) DO UPDATE SET
+        received_bytes = max(received_bytes, excluded.received_bytes), sent_bytes = max(sent_bytes, excluded.sent_bytes),
+        peak_down_bytes_per_second = max(peak_down_bytes_per_second, excluded.peak_down_bytes_per_second),
+        peak_up_bytes_per_second = max(peak_up_bytes_per_second, excluded.peak_up_bytes_per_second),
+        elapsed_seconds = max(elapsed_seconds, excluded.elapsed_seconds), samples = max(samples, excluded.samples)";
 const MIGRATE_VERSION_1: &str = "
     INSERT INTO sources(session_id, adapter_id, adapter_name, interval_ms)
         SELECT DISTINCT session_id, adapter_id, adapter_name, interval_ms FROM measurements;
@@ -293,7 +391,17 @@ impl Writer {
         if version1 {
             writer.database.execute("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
         }
+        // Totaux par heure : au premier lancement, reconstruits à partir de toutes les mesures
+        // présentes ; ensuite, rattrapage depuis leur dernière heure (mesures écrites entre-temps
+        // par une version antérieure). Voir `AGGREGATE` : relancé, ce calcul ne change rien.
+        let from = writer.database.count(c"SELECT COALESCE(MAX(hour_utc_ms), 0) FROM hourly")?;
+        writer.transaction(|writer| writer.aggregate(from))?;
         Ok(writer)
+    }
+
+    /// Recalcule les totaux des heures qui ont des mesures depuis `from_ms` (début d'une heure UTC).
+    fn aggregate(&mut self, from_ms: i64) -> Result<(), String> {
+        self.database.run(AGGREGATE, &[Bind::Integer(from_ms)]).map(|_| ())
     }
 
     fn transaction(&mut self, work: impl FnOnce(&mut Writer) -> Result<(), String>) -> Result<(), String> {
@@ -322,7 +430,11 @@ impl Writer {
                     ],
                 )?;
             }
-            Ok(())
+            // Dans la même transaction : les totaux des heures que ce lot touche.
+            match rows.iter().map(|row| (row.sample.time * 1000.0).floor() as i64).min() {
+                Some(first) => writer.aggregate(first - first.rem_euclid(HOUR_MS)),
+                None => Ok(()),
+            }
         })
     }
 
@@ -342,9 +454,11 @@ impl Writer {
     }
 
     /// Retire les mesures antérieures à `cutoff_ms`, oublie les sources restées sans mesure,
+    /// retire les totaux par heure antérieurs à `hourly_cutoff_ms` (leur durée est à part),
     /// puis rend au système de fichiers les pages libérées.
-    pub fn prune(&mut self, cutoff_ms: i64) -> Result<(), String> {
+    pub fn prune(&mut self, cutoff_ms: i64, hourly_cutoff_ms: i64) -> Result<(), String> {
         self.database.run(c"DELETE FROM samples WHERE timestamp_utc_ms < ?", &[Bind::Integer(cutoff_ms)])?;
+        self.database.run(c"DELETE FROM hourly WHERE hour_utc_ms < ?", &[Bind::Integer(hourly_cutoff_ms)])?;
         self.sources.clear();
         self.database.execute("DELETE FROM sources WHERE id NOT IN (SELECT source_id FROM samples); PRAGMA incremental_vacuum;")
     }
@@ -355,6 +469,7 @@ struct Shared {
     stored: AtomicU64,
     dropped: AtomicU64,
     retention_days: AtomicI32,
+    hourly_retention_days: AtomicI32,
     failed: AtomicBool,
     error: Mutex<Option<String>>,
 }
@@ -397,9 +512,10 @@ impl Recorder {
     }
 
     /// Réglages de l'onglet Historique ; le fil d'écriture ne démarre qu'à la première activation.
-    pub fn configure(&mut self, enabled: bool, retention_days: i32) {
+    pub fn configure(&mut self, enabled: bool, retention_days: i32, hourly_retention_days: i32) {
         self.enabled = enabled;
         self.shared.retention_days.store(retention_days, Ordering::Relaxed);
+        self.shared.hourly_retention_days.store(hourly_retention_days, Ordering::Relaxed);
         if enabled && self.sender.is_none() && self.done.is_none() {
             let (sender, receiver) = sync_channel(256);
             let (done_sender, done) = sync_channel(1);
@@ -472,7 +588,8 @@ struct WriteState {
     /// Connexion ouverte au premier lot, et rouverte après une erreur.
     writer: Option<Writer>,
     last_prune_day: i64,
-    previous_retention: i32,
+    /// Durées de conservation de la dernière purge : mesures, totaux par heure.
+    previous_retention: (i32, i32),
 }
 
 /// Écrit un lot : ouverture de la base si besoin, purge éventuelle, insertion dans une transaction.
@@ -481,10 +598,11 @@ fn write_batch(path: &Path, session: &str, state: &mut WriteState, batch: &[Hist
         state.writer = Some(Writer::open(path, session)?);
     }
     let Some(writer) = state.writer.as_mut() else { return Err("SQLite : base non ouverte.".into()) };
-    // Purge une fois par jour, et dès que la durée de conservation change.
-    let (days, today) = (shared.retention_days.load(Ordering::Relaxed), unix_ms().div_euclid(86_400_000));
+    // Purge une fois par jour, et dès qu'une durée de conservation change.
+    let days = (shared.retention_days.load(Ordering::Relaxed), shared.hourly_retention_days.load(Ordering::Relaxed));
+    let (now, today) = (unix_ms(), unix_ms().div_euclid(86_400_000));
     if state.last_prune_day != today || days != state.previous_retention {
-        writer.prune(unix_ms() - days as i64 * 86_400_000)?;
+        writer.prune(now - days.0 as i64 * 86_400_000, now - days.1 as i64 * 86_400_000)?;
         (state.last_prune_day, state.previous_retention) = (today, days);
     }
     writer.insert(batch)
@@ -504,7 +622,7 @@ fn write_loop(path: &Path, flush: Duration, retry: Duration, receiver: Receiver<
         }
     };
     let mut batch: Vec<HistoryRow> = Vec::with_capacity(128);
-    let mut state = WriteState { writer: None, last_prune_day: i64::MIN, previous_retention: 0 };
+    let mut state = WriteState { writer: None, last_prune_day: i64::MIN, previous_retention: (0, 0) };
     let mut last_flush = Instant::now();
     // Après un échec : instant du prochain essai, et délai avant le suivant.
     let (mut retry_at, mut delay): (Option<Instant>, Duration) = (None, retry);
@@ -643,6 +761,7 @@ mod tests {
         let database = Database::open(path, OPEN_READWRITE_CREATE).unwrap();
         database.execute("PRAGMA journal_mode=TRUNCATE;").unwrap();
         database.execute(if format == 2 { FORMAT_2 } else { FORMAT_1 }).unwrap();
+        database.execute("BEGIN;").unwrap();
         for &(time, adapter, seconds, received, sent) in rows {
             let sql = if format == 2 {
                 format!(
@@ -662,6 +781,7 @@ mod tests {
             };
             database.execute(&sql).unwrap();
         }
+        database.execute("COMMIT;").unwrap();
     }
 
     const ROWS: [Row; 6] = [
@@ -702,7 +822,7 @@ mod tests {
             create(&path, format, &ROWS);
             let database = Database::open_read_only(&path).unwrap();
             // Toutes cartes confondues ; la fin de période est exclue ; la mesure sans durée ne fausse pas les pics.
-            let totals = database.usage(&[(1_000_000, 1_002_000), (1_002_000, 1_006_000), (2_000_000, 3_000_000)]).unwrap();
+            let totals = database.usage(&[(1_000_000, 1_002_000), (1_002_000, 1_006_000), (2_000_000, 3_000_000)], 0).unwrap();
             assert_eq!(totals[0], Total { received: 3_000.0, sent: 300.0, peak_down: 2_000.0, peak_up: 200.0, seconds: 2.0, samples: 2 }, "format {format}");
             assert_eq!((totals[1].received, totals[1].sent, totals[1].seconds, totals[1].samples), (9_016_000.0, 9_005_450.0, 3.5, 4));
             assert_eq!((totals[1].peak_down, totals[1].peak_up), (9_000_000.0, 9_000_000.0));
@@ -722,7 +842,7 @@ mod tests {
         {
             let database = Database::open_read_only(&path).unwrap();
             assert_eq!(database.samples(0, "{a}", 100).unwrap().len(), 4);
-            assert_eq!(database.usage(&[(0, i64::MAX)]).unwrap()[0].samples, 6);
+            assert_eq!(database.usage(&[(0, i64::MAX)], 0).unwrap()[0].samples, 6);
             // Toute écriture est refusée par la connexion elle-même.
             for sql in [
                 "INSERT INTO samples(timestamp_utc_ms, source_id, elapsed_seconds, received_bytes, sent_bytes) VALUES (1, 1, 1, 1, 1)",
@@ -801,7 +921,7 @@ mod tests {
         assert_eq!(samples.iter().map(|s| s.time).collect::<Vec<_>>(), [1000.0, 1001.0, 1002.0]);
         // Les octets sont enregistrés en entiers arrondis.
         assert_eq!((samples[0].received, samples[0].sent, samples[0].elapsed), (1_000.0, 101.0, 1.0));
-        let total = Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)]).unwrap()[0];
+        let total = Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)], 0).unwrap()[0];
         assert_eq!((total.received, total.samples), (6_050.0, 4));
     }
 
@@ -811,7 +931,7 @@ mod tests {
         let path = folder.0.join("traffic.sqlite");
         let mut writer = Writer::open(&path, "s").unwrap();
         writer.insert(&[row(100.0, "{ancienne}", 1.0, 1.0), row(200.0, "{a}", 1.0, 1.0), row(300.0, "{a}", 1.0, 1.0)]).unwrap();
-        writer.prune(200_000).unwrap();
+        writer.prune(200_000, 0).unwrap();
         // La mesure datée exactement de la limite est gardée ; la carte sans mesure disparaît.
         writer.insert(&[row(400.0, "{ancienne}", 1.0, 1.0)]).unwrap();
         drop(writer);
@@ -825,13 +945,13 @@ mod tests {
         let folder = Folder::new("conversion");
         let path = folder.0.join("traffic.sqlite");
         create(&path, 1, &ROWS);
-        let before = (recent(&path, "{a}", 0.0, 100), recent(&path, "{b}", 0.0, 100), Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)]).unwrap());
+        let before = (recent(&path, "{a}", 0.0, 100), recent(&path, "{b}", 0.0, 100), Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)], 0).unwrap());
         drop(Writer::open(&path, "s").unwrap());
         assert_eq!(count(&path, c"PRAGMA user_version"), 2);
         assert_eq!(count(&path, c"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='measurements'"), 0);
         assert_eq!(count(&path, c"SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name='measurements'"), 1);
         assert_eq!((count(&path, c"SELECT COUNT(*) FROM samples"), count(&path, c"SELECT COUNT(*) FROM sources")), (6, 2));
-        let after = (recent(&path, "{a}", 0.0, 100), recent(&path, "{b}", 0.0, 100), Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)]).unwrap());
+        let after = (recent(&path, "{a}", 0.0, 100), recent(&path, "{b}", 0.0, 100), Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)], 0).unwrap());
         assert_eq!(before, after, "aucune mesure perdue ni modifiée");
         // Une base déjà convertie n'est pas reconvertie.
         let mut writer = Writer::open(&path, "s2").unwrap();
@@ -848,11 +968,11 @@ mod tests {
         let sample = |time: f64, elapsed: f64| Sample { time, down: 10.0, up: 1.0, elapsed, received: 10.0, sent: 1.0 };
         let now = unix_ms() as f64 / 1000.0;
         // Désactivé : rien n'est enregistré, aucun fichier n'est créé.
-        recorder.configure(false, 7);
+        recorder.configure(false, 7, 400);
         recorder.record(&sample(now, 1.0), "{a}", "Carte", 1000);
         assert_eq!(recorder.status(), "Historique désactivé");
         assert!(!path.exists());
-        recorder.configure(true, 7);
+        recorder.configure(true, 7, 400);
         recorder.record(&sample(now, 0.0), "{a}", "Carte", 1000);
         for i in 0..3 {
             recorder.record(&sample(now + i as f64, 1.0), "{a}", "Carte", 1000);
@@ -884,7 +1004,7 @@ mod tests {
         writer.insert(&[row(now - 3.0 * 86_400.0, "{a}", 1.0, 1.0), row(now - 0.5 * 86_400.0, "{a}", 1.0, 1.0)]).unwrap();
         drop(writer);
         let mut recorder = Recorder::new(path.clone(), Duration::from_millis(20));
-        recorder.configure(true, 2);
+        recorder.configure(true, 2, 400);
         recorder.record(&Sample { time: now, elapsed: 1.0, ..Sample::default() }, "{a}", "Carte", 1000);
         recorder.close();
         assert_eq!(count(&path, c"SELECT COUNT(*) FROM samples"), 2, "la mesure de plus de deux jours est purgée");
@@ -899,7 +1019,7 @@ mod tests {
         let path = obstacle.join("traffic.sqlite");
         let mut recorder = Recorder::new(path.clone(), Duration::from_millis(20));
         recorder.retry = Duration::from_millis(20);
-        recorder.configure(true, 7);
+        recorder.configure(true, 7, 400);
         let now = unix_ms() as f64 / 1000.0;
         let mut sent = 0;
         for _ in 0..200 {
@@ -932,13 +1052,214 @@ mod tests {
         // Le chemin de la base est un dossier : l'ouverture échoue toujours.
         let mut recorder = Recorder::new(folder.0.clone(), Duration::from_millis(20));
         recorder.retry = Duration::from_millis(20);
-        recorder.configure(true, 7);
+        recorder.configure(true, 7, 400);
         for i in 0..3 {
             recorder.record(&Sample { time: i as f64, elapsed: 1.0, ..Sample::default() }, "{a}", "Carte", 1000);
         }
         recorder.close();
         assert_eq!((recorder.stored(), recorder.dropped()), (0, 3));
         assert!(recorder.error().is_some());
+    }
+
+    /// Début d'une heure UTC, en secondes et en millisecondes.
+    const T: f64 = 1_800_000_000.0;
+    const T_MS: i64 = 1_800_000_000_000;
+
+    /// Total d'une heure et d'une carte dans la table des totaux par heure ; nul si la ligne manque.
+    fn hour(path: &Path, hour_ms: i64, adapter: &str) -> Total {
+        let database = Database::open_read_only(path).unwrap();
+        let statement = database
+            .prepare(&format!(
+                "SELECT received_bytes, sent_bytes, peak_down_bytes_per_second, peak_up_bytes_per_second, elapsed_seconds, samples \
+                 FROM hourly WHERE hour_utc_ms >= ? AND hour_utc_ms <= ? AND adapter_id = '{adapter}'"
+            ))
+            .unwrap();
+        statement.total(hour_ms, hour_ms).unwrap()
+    }
+
+    fn usage(path: &Path, ranges: &[(i64, i64)], now_ms: i64) -> Vec<Total> {
+        Database::open_read_only(path).unwrap().usage(ranges, now_ms).unwrap()
+    }
+
+    /// Mêmes totaux, à l'ordre des additions près pour la durée.
+    fn assert_same(left: &[Total], right: &[Total], context: &str) {
+        assert_eq!(left.len(), right.len());
+        for (index, (a, b)) in left.iter().zip(right).enumerate() {
+            assert_eq!((a.received, a.sent, a.peak_down, a.peak_up, a.samples), (b.received, b.sent, b.peak_down, b.peak_up, b.samples), "{context}, période {index}");
+            assert!((a.seconds - b.seconds).abs() < 1e-6, "{context}, période {index} : {} s et {} s", a.seconds, b.seconds);
+        }
+    }
+
+    #[test]
+    fn totaux_par_heure_alimentes_avec_les_mesures() {
+        let folder = Folder::new("horaire");
+        let path = folder.0.join("traffic.sqlite");
+        let mut writer = Writer::open(&path, "s").unwrap();
+        // Un lot à cheval sur deux heures, deux cartes.
+        writer.insert(&[row(T + 10.0, "{a}", 1_000.0, 100.0), row(T + 20.0, "{a}", 3_000.0, 50.0), row(T + 30.0, "{b}", 7.0, 9.0), row(T + 3_600.0, "{a}", 500.0, 5.0)]).unwrap();
+        assert_eq!(hour(&path, T_MS, "{a}"), Total { received: 4_000.0, sent: 150.0, peak_down: 3_000.0, peak_up: 100.0, seconds: 2.0, samples: 2 });
+        assert_eq!(hour(&path, T_MS, "{b}"), Total { received: 7.0, sent: 9.0, peak_down: 7.0, peak_up: 9.0, seconds: 1.0, samples: 1 });
+        assert_eq!(hour(&path, T_MS + HOUR_MS, "{a}").samples, 1);
+        // Le lot suivant complète l'heure en cours, sans recompter ce qui y était déjà.
+        writer.insert(&[row(T + 3_700.0, "{a}", 250.0, 20.0)]).unwrap();
+        drop(writer);
+        assert_eq!(hour(&path, T_MS + HOUR_MS, "{a}"), Total { received: 750.0, sent: 25.0, peak_down: 500.0, peak_up: 20.0, seconds: 2.0, samples: 2 });
+        assert_eq!(hour(&path, T_MS, "{a}").samples, 2);
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM hourly"), 3);
+        assert_eq!(count(&path, c"SELECT SUM(samples) FROM hourly"), count(&path, c"SELECT COUNT(*) FROM samples"));
+        // Rien d'autre n'a changé : une version antérieure retrouve ses tables, sa vue et son numéro de format.
+        assert_eq!(count(&path, c"PRAGMA user_version"), 2);
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM measurements"), 5);
+    }
+
+    #[test]
+    fn reconstruction_des_totaux_sans_doublon() {
+        let folder = Folder::new("reconstruction");
+        let rows: [Row; 6] = [
+            (T_MS, "{a}", 1.0, 1_000, 100),
+            (T_MS + 1_000, "{a}", 2.0, 8_000, 400),
+            (T_MS + 2_000, "{a}", 0.0, 5_000, 5_000),
+            (T_MS + HOUR_MS + 5, "{b}", 1.0, 9_000_000, 9_000_000),
+            (T_MS + 2 * HOUR_MS - 1, "{a}", 0.5, 3_000, 50),
+            (T_MS + 2 * HOUR_MS, "{a}", 1.0, 10, 20),
+        ];
+        for format in [2, 1] {
+            let path = folder.0.join(format!("format{format}.sqlite"));
+            // Base d'une version antérieure : pas de table de totaux, lue comme avant.
+            create(&path, format, &rows);
+            let ranges = [(0, i64::MAX), (T_MS, T_MS + HOUR_MS), (T_MS + HOUR_MS, T_MS + 2 * HOUR_MS), (T_MS + 2 * HOUR_MS, T_MS + 3 * HOUR_MS)];
+            let before = usage(&path, &ranges, T_MS + 10 * HOUR_MS);
+            assert_eq!((before[0].samples, before[1].samples, before[2].samples, before[3].samples), (6, 3, 2, 1));
+            // Premier lancement : les totaux sont reconstruits à partir des mesures présentes.
+            drop(Writer::open(&path, "s").unwrap());
+            assert_eq!(count(&path, c"SELECT COUNT(*) FROM hourly"), 4, "format {format}");
+            // Mesure sans durée : comptée dans les volumes, ignorée pour les pics.
+            assert_eq!(hour(&path, T_MS, "{a}"), Total { received: 14_000.0, sent: 5_500.0, peak_down: 4_000.0, peak_up: 200.0, seconds: 3.0, samples: 3 });
+            let rebuilt: Vec<Total> = (0..3).flat_map(|h| ["{a}", "{b}"].map(|adapter| hour(&path, T_MS + h * HOUR_MS, adapter))).collect();
+            // Relancée, avec ou sans nouvelles mesures, la reconstruction ne recompte rien.
+            drop(Writer::open(&path, "s2").unwrap());
+            let mut writer = Writer::open(&path, "s3").unwrap();
+            writer.aggregate(0).unwrap();
+            writer.insert(&[]).unwrap();
+            drop(writer);
+            let again: Vec<Total> = (0..3).flat_map(|h| ["{a}", "{b}"].map(|adapter| hour(&path, T_MS + h * HOUR_MS, adapter))).collect();
+            assert_eq!(rebuilt, again, "format {format}");
+            assert_eq!((count(&path, c"SELECT COUNT(*) FROM hourly"), count(&path, c"SELECT SUM(samples) FROM hourly")), (4, 6));
+            // Lus par les totaux par heure, les volumes sont ceux de l'ancien calcul.
+            assert_same(&usage(&path, &ranges, T_MS + 10 * HOUR_MS), &before, &format!("format {format}"));
+        }
+    }
+
+    #[test]
+    fn purge_des_totaux_separee_de_celle_des_mesures() {
+        let folder = Folder::new("purge-horaire");
+        let path = folder.0.join("traffic.sqlite");
+        let mut writer = Writer::open(&path, "s").unwrap();
+        writer.insert(&[row(T + 10.0, "{a}", 1.0, 1.0), row(T + 3_610.0, "{a}", 2.0, 2.0), row(T + 7_210.0, "{a}", 4.0, 4.0), row(T + 7_220.0, "{a}", 8.0, 8.0)]).unwrap();
+        // Les mesures des deux premières heures partent ; seul le total de la première heure part.
+        writer.prune(T_MS + 2 * HOUR_MS, T_MS + HOUR_MS).unwrap();
+        assert_eq!((count(&path, c"SELECT COUNT(*) FROM samples"), count(&path, c"SELECT COUNT(*) FROM hourly")), (2, 2));
+        assert_eq!((hour(&path, T_MS, "{a}").samples, hour(&path, T_MS + HOUR_MS, "{a}").received), (0, 2.0));
+        // Une heure dont la purge a retiré une partie des mesures garde son total entier, même recalculée.
+        writer.prune(T_MS + 2 * HOUR_MS + 15_000, T_MS + HOUR_MS).unwrap();
+        writer.aggregate(0).unwrap();
+        drop(writer);
+        drop(Writer::open(&path, "s2").unwrap());
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM samples"), 1);
+        assert_eq!(hour(&path, T_MS + 2 * HOUR_MS, "{a}"), Total { received: 12.0, sent: 12.0, peak_down: 8.0, peak_up: 8.0, seconds: 2.0, samples: 2 });
+        // La purge des totaux ne touche pas aux mesures.
+        let mut writer = Writer::open(&path, "s3").unwrap();
+        writer.prune(0, T_MS + 3 * HOUR_MS).unwrap();
+        drop(writer);
+        assert_eq!((count(&path, c"SELECT COUNT(*) FROM samples"), count(&path, c"SELECT COUNT(*) FROM hourly")), (1, 0));
+    }
+
+    #[test]
+    fn lecture_des_heures_passees_et_de_l_heure_en_cours() {
+        let folder = Folder::new("lecture-mixte");
+        let path = folder.0.join("traffic.sqlite");
+        let mut writer = Writer::open(&path, "s").unwrap();
+        writer
+            .insert(&[
+                row(T + 10.0, "{a}", 1.0, 10.0),
+                row(T + 2_000.0, "{b}", 2.0, 20.0),
+                row(T + 3_610.0, "{a}", 4.0, 40.0),
+                row(T + 7_210.0, "{a}", 8.0, 80.0),
+                row(T + 7_800.0, "{a}", 16.0, 160.0),
+            ])
+            .unwrap();
+        // Les mesures des heures passées sont purgées : seuls leurs totaux restent.
+        writer.prune(T_MS + 2 * HOUR_MS, 0).unwrap();
+        drop(writer);
+        let now = T_MS + 2 * HOUR_MS + 45 * 60_000;
+        let totals = usage(&path, &[(T_MS, T_MS + 3 * HOUR_MS), (T_MS, T_MS + HOUR_MS), (T_MS + 2 * HOUR_MS, T_MS + 3 * HOUR_MS), (T_MS + 5 * HOUR_MS, T_MS + 6 * HOUR_MS)], now);
+        assert_eq!(totals[0], Total { received: 31.0, sent: 310.0, peak_down: 16.0, peak_up: 160.0, seconds: 5.0, samples: 5 });
+        assert_eq!((totals[1].received, totals[1].samples), (3.0, 2), "heure passée, lue dans les totaux");
+        assert_eq!((totals[2].received, totals[2].samples), (24.0, 2), "heure en cours, lue dans les mesures");
+        assert_eq!(totals[3], Total::default());
+        // L'heure en cours ne vient jamais des totaux : même faussés, ils ne changent pas la lecture.
+        let database = Database::open(&path, OPEN_READWRITE_CREATE).unwrap();
+        database.execute(&format!("UPDATE hourly SET received_bytes = 1000000 WHERE hour_utc_ms = {}", T_MS + 2 * HOUR_MS)).unwrap();
+        assert_eq!(usage(&path, &[(T_MS, T_MS + 3 * HOUR_MS)], now)[0].received, 31.0);
+        database.execute(&format!("UPDATE hourly SET received_bytes = 24 WHERE hour_utc_ms = {}", T_MS + 2 * HOUR_MS)).unwrap();
+        // Période qui ne tombe pas sur des heures UTC (fuseau décalé de 30 minutes) : les heures
+        // entières viennent des totaux, les bords des mesures encore présentes.
+        let shifted = usage(&path, &[(T_MS + HOUR_MS / 2, T_MS + 2 * HOUR_MS + HOUR_MS / 2)], now);
+        assert_eq!((shifted[0].received, shifted[0].samples), (28.0, 3), "bord gauche purgé, heure entière, bord droit");
+        // Mesures écrites ensuite par une version antérieure, qui ne tient pas les totaux : lues dans les mesures.
+        database
+            .execute(&format!(
+                "INSERT INTO samples(timestamp_utc_ms, source_id, elapsed_seconds, received_bytes, sent_bytes) VALUES ({}, 1, 1.0, 100, 0), ({}, 1, 1.0, 200, 0);",
+                T_MS + 3 * HOUR_MS + 5_000,
+                T_MS + 4 * HOUR_MS + 5_000
+            ))
+            .unwrap();
+        drop(database);
+        let later = T_MS + 5 * HOUR_MS + 60_000;
+        assert_eq!(usage(&path, &[(T_MS, T_MS + 6 * HOUR_MS)], later)[0].received, 331.0);
+        // À sa prochaine ouverture, l'enregistreur rattrape les totaux de ces heures.
+        drop(Writer::open(&path, "s2").unwrap());
+        assert_eq!((hour(&path, T_MS + 3 * HOUR_MS, "{a}").received, hour(&path, T_MS + 4 * HOUR_MS, "{a}").received), (100.0, 200.0));
+    }
+
+    #[test]
+    fn memes_totaux_que_l_ancien_calcul() {
+        let folder = Folder::new("egalite");
+        // Trois jours de mesures irrégulières sur trois cartes, quelques-unes sans durée.
+        let (mut seed, mut time, mut rows): (u64, i64, Vec<Row>) = (12_345, T_MS - 70 * HOUR_MS, Vec::new());
+        let mut next = |modulo: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % modulo
+        };
+        while time < T_MS + HOUR_MS / 2 {
+            time += 20_000 + next(150_000) as i64;
+            let elapsed = [1.0, 0.5, 2.0, 1.003, 0.0][next(5) as usize];
+            rows.push((time, ["{a}", "{b}", "{c}"][next(3) as usize], elapsed, next(50_000_000) as i64, next(4_000_000) as i64));
+        }
+        let now = T_MS + HOUR_MS / 2;
+        let (old, new) = (folder.0.join("ancien.sqlite"), folder.0.join("nouveau.sqlite"));
+        create(&old, 2, &rows);
+        create(&new, 2, &rows);
+        drop(Writer::open(&new, "s").unwrap());
+        assert_eq!(count(&old, c"SELECT COUNT(*) FROM sqlite_master WHERE name='hourly'"), 0);
+        assert!(count(&new, c"SELECT COUNT(*) FROM hourly") > 200);
+        // Jours et heures alignés sur l'heure UTC, puis décalés de 30 et 45 minutes, puis quelconques.
+        let mut ranges: Vec<(i64, i64)> = Vec::new();
+        for offset in [0, HOUR_MS / 2, HOUR_MS * 3 / 4] {
+            ranges.extend((0..4).map(|day| (T_MS - (72 - 24 * day) * HOUR_MS + offset, T_MS - (48 - 24 * day) * HOUR_MS + offset)));
+            ranges.extend((0..30).map(|hour| (T_MS - (28 - hour) * HOUR_MS + offset, T_MS - (27 - hour) * HOUR_MS + offset)));
+        }
+        ranges.extend([(0, i64::MAX), (T_MS - 50 * HOUR_MS + 1, T_MS - 3 * HOUR_MS - 1), (T_MS + 1, T_MS + 2), (now, now)]);
+        let expected = usage(&old, &ranges, now);
+        assert!(expected[0].samples > 100 && expected[ranges.len() - 4].samples == rows.len() as i64);
+        assert_same(&usage(&new, &ranges, now), &expected, "mesures présentes");
+        // Mesures purgées au-delà de cinq heures : les périodes alignées gardent les mêmes totaux.
+        let mut writer = Writer::open(&new, "s2").unwrap();
+        writer.prune(T_MS - 5 * HOUR_MS, 0).unwrap();
+        drop(writer);
+        assert!(count(&new, c"SELECT COUNT(*) FROM samples") < rows.len() as i64 / 5);
+        assert_same(&usage(&new, &ranges[..34], now), &expected[..34], "mesures purgées");
+        assert_same(&usage(&new, &[(0, i64::MAX)], now), &expected[ranges.len() - 4..ranges.len() - 3], "mesures purgées, tout l'historique");
     }
 
     #[test]

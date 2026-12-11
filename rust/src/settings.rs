@@ -263,17 +263,19 @@ impl FrameAppearance {
     }
 }
 
-/// Enregistrement de chaque mesure dans l'historique SQLite, et durée de conservation.
+/// Enregistrement de chaque mesure dans l'historique SQLite, et durées de conservation : celle
+/// des mesures, et celle, plus longue, des totaux par heure de la fenêtre Consommation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct HistorySettings {
     pub enabled: bool,
     pub retention_days: i32,
+    pub hourly_retention_days: i32,
 }
 
 impl Default for HistorySettings {
     fn default() -> Self {
-        Self { enabled: true, retention_days: 7 }
+        Self { enabled: true, retention_days: 7, hourly_retention_days: 400 }
     }
 }
 
@@ -365,6 +367,8 @@ impl Settings {
         self.rates.normalize();
         self.frame.normalize();
         self.storage.retention_days = self.storage.retention_days.clamp(1, 90);
+        // Jamais moins que les mesures : la vue 90 j de Consommation reste toujours couverte.
+        self.storage.hourly_retention_days = self.storage.hourly_retention_days.clamp(90, 3650);
     }
 
     pub fn parse(json: &str) -> Option<Settings> {
@@ -497,6 +501,7 @@ mod tests {
         settings.rates.smoothing_level = 9;
         settings.frame.width_pixels = 0.0;
         settings.storage.retention_days = 400;
+        settings.storage.hourly_retention_days = 5;
         settings.normalize();
         assert_eq!(settings.interval_ms, 250);
         assert_eq!(settings.history_seconds, 3600);
@@ -511,6 +516,11 @@ mod tests {
         assert_eq!(settings.rates.smoothing_level, 3);
         assert_eq!(settings.frame.width_pixels, 0.5);
         assert_eq!(settings.storage.retention_days, 90);
+        assert_eq!(settings.storage.hourly_retention_days, 90);
+        // Réglages d'avant la version 2.2.0 : les totaux par heure prennent leur durée par défaut.
+        let older = Settings::parse(r#"{"Storage":{"Enabled":true,"RetentionDays":30}}"#).unwrap();
+        assert_eq!((older.storage.retention_days, older.storage.hourly_retention_days), (30, 400));
+        assert_eq!(Settings::create_defaults().storage.hourly_retention_days, 400);
     }
 
     #[test]

@@ -14,8 +14,13 @@
       affiche « nombre id_max empreinte format sessions ». --jusqua limite aux identifiants
       existants avant un essai, --depuis aux mesures qu'une purge ne retirera pas. La base est
       ouverte en lecture seule.
+  horaire CHEMIN
+      Contrôle les totaux par heure (table « hourly », version 2.2.0) contre les mesures présentes :
+      chaque heure et chaque carte qui a des mesures a son total, égal à la somme de ses mesures
+      (au moins égal pour l'heure de la plus ancienne mesure, que la purge a pu entamer). Affiche
+      « heures_avec_total heures_controlees ». La base est ouverte en lecture seule.
 
-Usage : python -I scripts/base-essai-rust.py creer|copier|etat ...
+Usage : python -I scripts/base-essai-rust.py creer|copier|etat|horaire ...
 """
 import argparse, hashlib, math, os, sqlite3, time
 
@@ -38,7 +43,7 @@ CREATE TABLE measurements (id INTEGER PRIMARY KEY, timestamp_utc_ms INTEGER NOT 
 """
 
 parser = argparse.ArgumentParser()
-parser.add_argument("action", choices=["creer", "copier", "etat"])
+parser.add_argument("action", choices=["creer", "copier", "etat", "horaire"])
 parser.add_argument("chemin")
 parser.add_argument("--cartes", default="")
 parser.add_argument("--format", type=int, choices=[1, 2], default=2)
@@ -56,6 +61,21 @@ if args.action == "etat":
     version = db.execute("PRAGMA user_version").fetchone()[0]
     sessions = db.execute("SELECT COUNT(DISTINCT session_id) FROM measurements").fetchone()[0]
     print(count, highest, digest.hexdigest(), version, sessions)
+    raise SystemExit
+
+if args.action == "horaire":
+    db = sqlite3.connect(f"file:{args.chemin}?mode=ro", uri=True)
+    measured = {(hour, card): rest for hour, card, *rest in db.execute(
+        "SELECT timestamp_utc_ms - timestamp_utc_ms % 3600000, adapter_id, CAST(SUM(received_bytes) AS INTEGER),"
+        " CAST(SUM(sent_bytes) AS INTEGER), COUNT(*) FROM measurements GROUP BY 1, 2")}
+    totals = {(hour, card): rest for hour, card, *rest in db.execute(
+        "SELECT hour_utc_ms, adapter_id, received_bytes, sent_bytes, samples FROM hourly")}
+    oldest = min((hour for hour, _ in measured), default=0)
+    for key, expected in measured.items():
+        total = totals.get(key)
+        if total is None or any(have < want for have, want in zip(total, expected)) or (key[0] > oldest and total != expected):
+            raise SystemExit(f"Total de l'heure {key[0]} ({key[1]}) : {total} au lieu de {expected}")
+    print(len(totals), len(measured))
     raise SystemExit
 
 for suffix in ("", "-journal"):

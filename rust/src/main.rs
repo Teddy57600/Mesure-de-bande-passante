@@ -57,7 +57,7 @@ fn single_instance(trial: bool) -> Option<(HANDLE, HANDLE)> {
 }
 
 fn retention(settings: &Settings) -> usage_window::Retention {
-    usage_window::Retention { enabled: settings.storage.enabled, days: settings.storage.retention_days }
+    usage_window::Retention { enabled: settings.storage.enabled, days: settings.storage.hourly_retention_days }
 }
 
 fn run() -> i32 {
@@ -88,8 +88,7 @@ fn run() -> i32 {
         let settings = argument(&arguments, "--diagnostic-settings").map_or_else(Settings::create_defaults, |path| Settings::load(&path));
         let (source, retention) = match argument(&arguments, "--history-db") {
             Some(database) => (usage_window::Source::Database(database), retention(&settings)),
-            // Les données d'exemple remplissent toutes les périodes.
-            None => (usage_window::Source::Demo, usage_window::Retention { enabled: true, days: 90 }),
+            None => (usage_window::Source::Demo, retention(&settings)),
         };
         let named = arguments.iter().position(|a| a == "--usage-view").and_then(|at| arguments.get(at + 1));
         let view = named.and_then(|name| usage::View::named(name)).unwrap_or(usage::View::Month);

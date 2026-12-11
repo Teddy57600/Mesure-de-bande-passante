@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-2.1.0-0078FF?style=flat-square" alt="Version 2.1.0" />
+<img src="https://img.shields.io/badge/version-2.2.0-0078FF?style=flat-square" alt="Version 2.2.0" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/Rust-Win32-B7410E?style=flat-square" alt="Rust, API Windows" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -112,7 +112,7 @@ Si la carte est hors ligne, sans IPv4 ou sans accès à ce service, le nom reste
 | **Général** | Carte réseau, actualisation, période, unités, thème, opacité, comportement de la fenêtre et lancement avec Windows. |
 | **Graphique** | Couleurs, traits, remplissage, grille, marges et repères Max / Moyenne. |
 | **Débits** | Police, couleurs, bandeau compact et lissage adaptatif. |
-| **Historique** | Enregistrement SQLite et durée de conservation. |
+| **Historique** | Enregistrement SQLite, durées de conservation des mesures et des totaux par heure. |
 | **Cadre** | Visibilité, couleur, épaisseur et style de la bordure. |
 | **Texte Max** | Police des pastilles et couleur du texte du maximum. |
 
@@ -161,6 +161,8 @@ Dans **Débits → Bandeau compact**, cocher **Réduire les marges verticales** 
 | Plein écran | Masquer le widget pendant qu’une application est en plein écran ; décoché par défaut |
 | Au lancement | Widget visible ou uniquement icône près de l’horloge |
 | Démarrage | Lancer MiniDébit avec Windows ; décoché par défaut |
+| Historique : mesures | Conservation de 1 à 90 jours ; 7 jours par défaut |
+| Historique : totaux par heure | Conservation de 90 à 3 650 jours ; 400 jours par défaut |
 
 Le mode automatique favorise une carte Ethernet/Wi-Fi active avec une passerelle. Pour choisir exactement le lien à surveiller, sélectionner sa carte explicitement. Le cumul peut compter deux fois un trafic traversant une carte VPN et sa carte physique ; il faut donc privilégier une seule carte pour cette utilisation. Une sélection explicite indisponible affiche zéro jusqu’à sa reconnexion ; elle ne bascule pas sur une autre carte.
 
@@ -190,7 +192,7 @@ L’aperçu réagit aux réglages ; **Enregistrer** applique et mémorise le cad
 
 ## 🗃️ Historique SQLite
 
-L’onglet **Historique** permet d’activer l’enregistrement de **chaque mesure**, au délai d’actualisation configuré, et de choisir une conservation de **1 à 90 jours**, avec **7 jours par défaut**. L’enregistrement est activé par défaut. Il continue lorsque le widget est masqué.
+L’onglet **Historique** permet d’activer l’enregistrement de **chaque mesure**, au délai d’actualisation configuré, et de choisir une conservation de **1 à 90 jours**, avec **7 jours par défaut**. Depuis la version 2.2.0, MiniDébit tient aussi des **totaux par heure**, conservés de **90 à 3 650 jours**, avec **400 jours par défaut** : ils servent à la fenêtre [Consommation](#consommation) au-delà de la durée des mesures. L’enregistrement est activé par défaut. Il continue lorsque le widget est masqué.
 
 ![Paramètres de l’historique](docs/settings-history.png)
 
@@ -200,13 +202,15 @@ La base est `%LOCALAPPDATA%\MiniDebit\traffic.sqlite`. La vue `measurements` pr�
 
 Depuis la version 1.2.5, le stockage est compact : la table `samples` ne garde par mesure que l’horodatage, la durée et les octets, et la table `sources` enregistre une seule fois chaque combinaison session / carte / délai. Les débits de la vue sont calculés à partir des octets et de la durée. Une mesure occupe environ 48 octets, index compris, contre environ 185 auparavant. Une base de l’ancien format est convertie automatiquement à la première ouverture, en arrière-plan et sans perte de mesure ; les requêtes existantes sur `measurements` restent valables.
 
+**Totaux par heure** (version 2.2.0). La table `hourly` garde, pour chaque heure UTC et chaque carte, les octets reçus et envoyés, les pics de débit en réception et en envoi, la durée mesurée et le nombre de mesures. Elle est mise à jour dans la même transaction que chaque lot de mesures : chaque heure touchée est recalculée à partir de ses mesures, jamais augmentée d’un lot, ce qui exclut tout double comptage. À la première ouverture par la version 2.2.0, les totaux sont reconstruits en arrière-plan à partir des mesures encore présentes ; les jours plus anciens que la conservation des mesures à ce moment-là ne peuvent pas être retrouvés. Une ligne par heure et par carte occupe peu de place : environ 8 760 lignes par an et par carte. Les tables `samples`, `sources` et la vue `measurements` ne changent pas : une version antérieure lit et écrit toujours la base, et les mesures qu’elle y ajoute sont intégrées aux totaux au lancement suivant de la version 2.2.0.
+
 Le minuteur ajoute uniquement la mesure à une file bornée de 256 entrées. Un thread dédié écrit des transactions regroupées toutes les 30 secondes environ, ou à 128 mesures ; son cache SQLite est limité à 256 Kio. L’historique complet n’est jamais chargé en mémoire. MiniDébit utilise la [bibliothèque SQLite fournie par Windows](https://learn.microsoft.com/en-us/windows/apps/develop/data-access/sqlite-data-access), sans bibliothèque supplémentaire à installer ou distribuer. Le coût CPU et mémoire reste faible, mais ne peut pas être nul.
 
 La fermeture normale écrit le dernier lot, avec une attente maximale de deux secondes ; depuis la version 2.0.1, l’arrêt de Windows et la fermeture de session le font aussi. Un arrêt brutal peut perdre le dernier lot encore en mémoire, soit environ 30 secondes. Une erreur de stockage ou une file saturée laisse la surveillance fonctionner ; l’état et le nombre de mesures perdues sont consultables dans l’onglet Historique. Depuis la version 2.0.2, une écriture en échec (base tenue par un autre programme, disque indisponible…) n’arrête plus l’enregistrement : les mesures attendent en mémoire, jusqu’à 2 048, et MiniDébit réessaie après 5 secondes, puis à intervalles doublés jusqu’à 5 minutes. Les mesures en attente sont écrites dès que la base redevient accessible ; au-delà de 2 048, les plus anciennes sont comptées perdues. Depuis la version 2.0.3, le premier échec d’une série est signalé une fois par une notification Windows près de l’horloge (« Historique non enregistré »), et l’infobulle du widget le rappelle tant que l’échec dure.
 
 **Journal.** Depuis la version 2.0.2, MiniDébit note dans `%LOCALAPPDATA%\MiniDebit\minidebit.log` ses lancements, ses arrêts normaux, les fermetures de session Windows, les arrêts inattendus, les erreurs d’écriture de l’historique et un fichier de paramètres illisible. Un lancement qui n’est pas suivi d’un arrêt normal signale un arrêt brutal. Le fichier ne contient aucune mesure ; au-delà de 256 Kio, il devient `minidebit.log.old` et un nouveau commence. Les diagnostics n’y écrivent pas.
 
-La purge des anciennes mesures intervient lors d’une écriture, chaque jour et après un changement de durée. L’espace libéré est rendu au système : le fichier rétrécit après une purge, par exemple quand la durée de conservation est réduite. À 1 000 ms, une journée représente environ 86 400 lignes, soit environ 4 Mo ; à 250 ms, environ 345 600 lignes. Désactiver l’historique arrête les nouvelles mesures sans supprimer la base existante. Pour sauvegarder la base, quitter MiniDébit puis copier `traffic.sqlite`.
+La purge des anciennes mesures intervient lors d’une écriture, chaque jour et après un changement de durée ; celle des totaux par heure se fait au même moment, selon leur propre durée. L’espace libéré est rendu au système : le fichier rétrécit après une purge, par exemple quand la durée de conservation est réduite. À 1 000 ms, une journée représente environ 86 400 lignes, soit environ 4 Mo ; à 250 ms, environ 345 600 lignes. Désactiver l’historique arrête les nouvelles mesures sans supprimer la base existante. Pour sauvegarder la base, quitter MiniDébit puis copier `traffic.sqlite`.
 
 Pour lancer MiniDébit à l’ouverture de session Windows, cocher **Général → Démarrage → Lancer MiniDébit avec Windows**, puis enregistrer. Conserver **Afficher le widget** coché pour le voir immédiatement ; décocher pour un lancement discret. La case inscrit l’exécutable dans les programmes de démarrage de l’utilisateur courant (clé `Run` du registre), sans droit administrateur ; la décocher retire l’inscription. Rien n’est inscrit tant que la case n’est pas cochée. Elle reflète l’état réel : elle apparaît décochée si l’exécutable a été déplacé depuis, ou si MiniDébit a été désactivé dans **Paramètres Windows → Applications → Démarrage** ; la recocher corrige les deux cas.
 
@@ -220,13 +224,15 @@ Pour lancer MiniDébit à l’ouverture de session Windows, cocher **Général �
 
 La capture utilise des données de démonstration.
 
-- **Trois cartes** résument aujourd’hui, les 7 derniers jours et les 30 derniers jours. Quand l’historique conserve moins de jours, la carte l’indique.
+- **Trois cartes** résument aujourd’hui, les 7 derniers jours et les 30 derniers jours.
 - **Quatre périodes** : 24 h (une barre par heure), 7 j, 30 j et 90 j (une barre par jour du calendrier local). Chaque barre empile la réception, en bas, et l’envoi, au-dessus.
 - **Survoler une barre** affiche ses volumes et ses pics de débit en réception et en envoi.
 - **Exporter CSV** enregistre la période affichée : une ligne par heure ou par jour, volumes en octets, pics en octets par seconde.
 - **Clavier** : ← et → changent de période, F5 actualise, Échap ferme. La fenêtre se déplace en la faisant glisser et s’ouvre à côté du widget.
 
-Les volumes additionnent toutes les cartes enregistrées dans l’historique, en unités décimales. La profondeur disponible dépend de la durée de conservation réglée dans l’onglet **Historique** ; si l’historique est désactivé, la fenêtre le signale et n’affiche que les mesures déjà enregistrées.
+Les volumes additionnent toutes les cartes enregistrées dans l’historique, en unités décimales. Si l’historique est désactivé, la fenêtre le signale et n’affiche que ce qui est déjà enregistré.
+
+Depuis la version 2.2.0, les heures passées sont lues dans les totaux par heure de l’historique, et seule l’heure en cours dans les mesures : les vues 30 j et 90 j ne dépendent plus de la conservation des mesures (7 jours par défaut), mais de celle des totaux par heure (400 jours par défaut), rappelée sous le titre de la fenêtre. Les jours restent ceux du calendrier local, changement d’heure compris. Après la mise à jour, ces vues se remplissent au fil des jours : elles partent des mesures qui existaient encore à la première ouverture. Dans un fuseau décalé de 30 ou 45 minutes par rapport à l’heure UTC, la première et la dernière demi-heure d’un jour ne sont comptées que tant que leurs mesures sont conservées.
 
 La lecture se fait en arrière-plan, par une connexion en lecture seule : l’enregistrement des mesures continue pendant ce temps. Les totaux sont actualisés toutes les 30 secondes ; comme les mesures sont écrites par lots, les 30 dernières secondes peuvent ne pas encore être comptées.
 

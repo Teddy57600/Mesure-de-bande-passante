@@ -51,7 +51,8 @@
   },
   "Storage": {
     "Enabled": true,
-    "RetentionDays": 7
+    "RetentionDays": 7,
+    "HourlyRetentionDays": 400
   },
   "Width": 322,
   "Height": 174,

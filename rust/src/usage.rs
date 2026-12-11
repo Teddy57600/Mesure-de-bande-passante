@@ -1,5 +1,6 @@
 //! Consommation : volumes reçus et envoyés par heure ou par jour, lus dans l'historique SQLite
-//! de la version C# par une connexion en lecture seule. Calculs repris de `Usage.cs`.
+//! par une connexion en lecture seule. Calculs repris de `Usage.cs`. Les heures passées viennent
+//! des totaux par heure de la base, l'heure en cours des mesures (`Database::usage`).
 
 use crate::history::{Database, Total};
 use std::path::Path;
@@ -163,12 +164,7 @@ impl Report {
     pub fn period(&self) -> Total {
         let mut total = Total::default();
         for bucket in &self.buckets {
-            total.received += bucket.total.received;
-            total.sent += bucket.total.sent;
-            total.peak_down = total.peak_down.max(bucket.total.peak_down);
-            total.peak_up = total.peak_up.max(bucket.total.peak_up);
-            total.seconds += bucket.total.seconds;
-            total.samples += bucket.total.samples;
+            total.add(&bucket.total);
         }
         total
     }
@@ -195,7 +191,7 @@ pub fn load(path: &Path, view: View, now_ms: i64, zone: &dyn Zone) -> Report {
     // Aujourd'hui, 7 derniers jours, 30 derniers jours : jours du calendrier local, aujourd'hui compris.
     let mut wanted: Vec<(i64, i64)> = [1, 7, 30].iter().map(|days| (zone.utc(today.midnight_plus(1 - days)), tomorrow)).collect();
     wanted.extend(&bars);
-    match Database::open_read_only(path).and_then(|database| database.usage(&wanted)) {
+    match Database::open_read_only(path).and_then(|database| database.usage(&wanted, now_ms)) {
         Ok(totals) => Report {
             view,
             time: now_ms,
@@ -400,6 +396,48 @@ mod tests {
         assert!(day.windows(2).all(|pair| pair[0].1 == pair[1].0 && pair[0].1 - pair[0].0 == HOUR_MS));
         let hours: Vec<u32> = day[20..].iter().map(|(start, _)| zone.local(*start).hour).collect();
         assert_eq!(hours, [1, 3, 4, 5], "l'heure locale 2 h n'existe pas ce jour-là");
+    }
+
+    #[test]
+    fn jours_locaux_lus_dans_les_totaux_par_heure() {
+        use crate::history::{HistoryRow, Writer};
+        use crate::monitor::Sample;
+        let folder = std::env::temp_dir().join(format!("minidebit-rust-test-{}-consommation", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let path = folder.join("traffic.sqlite");
+        // Passage à l'heure d'été le 29 mars 2026 à 1 h UTC ; une mesure de 1 000 octets par heure, à la demie.
+        let zone = TestZone { summer_from: civil(2026, 3, 29, 1, 0).as_utc_ms() };
+        let (first, now) = (civil(2026, 3, 20, 0, 30).as_utc_ms(), civil(2026, 3, 30, 10, 0).as_utc_ms());
+        let rows: Vec<HistoryRow> = (0..)
+            .map(|hour| first + hour * HOUR_MS)
+            .take_while(|time| *time < now)
+            .map(|time| HistoryRow {
+                sample: Sample { time: time as f64 / 1000.0, down: 1_000.0, up: 10.0, elapsed: 1.0, received: 1_000.0, sent: 10.0 },
+                adapter_id: "{a}".into(),
+                adapter_name: "Carte".into(),
+                interval_ms: 1000,
+            })
+            .collect();
+        let mut writer = Writer::open(&path, "s").unwrap();
+        writer.insert(&rows).unwrap();
+        let all = load(&path, View::Week, now, &zone);
+        // Les mesures de plus de deux heures sont purgées : les jours passés ne viennent plus que des totaux.
+        writer.prune(now - 2 * HOUR_MS, 0).unwrap();
+        drop(writer);
+        let report = load(&path, View::Week, now, &zone);
+        assert_eq!(report.error, None);
+        // Le jour du changement d'heure ne compte que 23 heures ; aujourd'hui, de minuit local à maintenant.
+        assert_eq!(report.buckets.iter().map(|bucket| bucket.total.samples).collect::<Vec<_>>(), [24, 24, 24, 24, 24, 23, 12]);
+        assert_eq!(report.buckets[5].total.received, 23_000.0);
+        assert_eq!((report.today.samples, report.week.samples, report.month.samples), (12, 155, 250));
+        assert_eq!(report.month.samples as usize, rows.len(), "30 jours : tout ce qui a été mesuré, au-delà des mesures gardées");
+        // Mêmes totaux qu'avant la purge, barre par barre.
+        assert_eq!(report.buckets, all.buckets);
+        assert_eq!((report.today, report.week, report.month), (all.today, all.week, all.month));
+        assert_eq!(load(&path, View::Quarter, now, &zone).period().samples, 250);
+        // 24 h : l'heure en cours vient de commencer, sa mesure de la demie n'existe pas encore.
+        assert_eq!(load(&path, View::Day, now, &zone).period().samples, 23);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

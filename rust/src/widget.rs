@@ -289,12 +289,12 @@ impl App {
 
     fn configure_recorder(&mut self) {
         if let Some(recorder) = self.recorder.as_mut() {
-            recorder.configure(self.settings.storage.enabled, self.settings.storage.retention_days);
+            recorder.configure(self.settings.storage.enabled, self.settings.storage.retention_days, self.settings.storage.hourly_retention_days);
         }
     }
 
     fn retention(&self) -> Retention {
-        Retention { enabled: self.settings.storage.enabled, days: self.settings.storage.retention_days }
+        Retention { enabled: self.settings.storage.enabled, days: self.settings.storage.hourly_retention_days }
     }
 
     fn update_public_ipv4(&mut self) {
