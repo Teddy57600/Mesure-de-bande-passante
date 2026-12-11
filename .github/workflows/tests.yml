@@ -26,7 +26,7 @@ jobs:
         run: cargo test --locked
       - name: Compilation Release
         run: cargo build --release --locked
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: MiniDebit
           path: rust/target/release/MiniDebit.exe
