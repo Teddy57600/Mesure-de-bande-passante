@@ -295,6 +295,8 @@ pub struct Settings {
     pub always_on_top: bool,
     /// Le widget se cache tant qu'une application occupe tout son écran.
     pub hide_in_fullscreen: bool,
+    /// Affichage réduit : le widget ne montre que le bandeau des débits, sans le graphique.
+    pub reduced: bool,
     pub start_hidden: bool,
     pub snap_to_edges: bool,
     pub show_public_ipv4: bool,
@@ -326,6 +328,7 @@ impl Default for Settings {
             follow_system_theme: false,
             always_on_top: true,
             hide_in_fullscreen: false,
+            reduced: false,
             start_hidden: false,
             snap_to_edges: true,
             show_public_ipv4: true,
@@ -482,6 +485,8 @@ mod tests {
         assert_eq!(settings.frame.color_hex, "#DFE8F2");
         assert_eq!(settings.adapter_id, "auto");
         assert_eq!((settings.x, settings.y), (None, None));
+        assert!(!settings.reduced, "affichage complet par défaut");
+        assert!(Settings::parse(r#"{"Reduced":true}"#).unwrap().reduced);
     }
 
     #[test]

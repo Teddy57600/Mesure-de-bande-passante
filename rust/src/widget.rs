@@ -51,6 +51,7 @@ const MENU_QUIT: usize = 4;
 const MENU_SETTINGS: usize = 5;
 const MENU_USAGE: usize = 6;
 const MENU_EXPORT: usize = 7;
+const MENU_REDUCED: usize = 8;
 
 const MINIMUM_SIZE: (f32, f32) = (270.0, 145.0);
 const MAXIMUM_SIZE: (f32, f32) = (1000.0, 600.0);
@@ -97,6 +98,8 @@ enum Action {
     EndResize,
     Resize(i32, i32),
     Topmost(bool),
+    /// Passe à l'affichage réduit (bandeau des débits seul) ou revient à l'affichage complet.
+    Reduce(bool),
     Warn(String),
 }
 
@@ -203,6 +206,14 @@ impl App {
 
     fn visible(&self) -> bool {
         unsafe { IsWindowVisible(self.hwnd).as_bool() }
+    }
+
+    /// Taille voulue de la fenêtre, en pixels : la largeur reste celle de la fenêtre ; la hauteur
+    /// est celle du bandeau des débits en affichage réduit, la hauteur mémorisée sinon.
+    fn wanted_size(&self) -> (i32, i32) {
+        let scale = self.scale_factor();
+        let height = if self.settings.reduced { render::reduced_height(&self.fonts, &self.settings) } else { self.settings.height as f32 };
+        (self.client_size().0, (height * scale).round() as i32)
     }
 
     fn header_visible(&self) -> bool {
@@ -425,6 +436,7 @@ impl App {
                 peak: self.peak,
                 average: self.average,
                 header,
+                reduced: self.settings.reduced,
                 hover: self.hover,
                 caption: &caption,
                 width: width as f32 / scale,
@@ -465,7 +477,8 @@ impl App {
     }
 
     fn button_at(&self, x: i32, y: i32) -> i32 {
-        if !self.header_visible() {
+        // En affichage réduit, il n'y a pas d'en-tête, donc pas de boutons.
+        if !self.header_visible() || self.settings.reduced {
             return -1;
         }
         let scale = self.scale_factor();
@@ -502,10 +515,9 @@ impl App {
         if let Some((origin, (width, height))) = self.resizing {
             let (position, scale) = (cursor_position(), self.scale_factor());
             let clamp = |value: i32, low: f32, high: f32| value.clamp((low * scale).round() as i32, (high * scale).round() as i32);
-            return Action::Resize(
-                clamp(width + position.x - origin.x, MINIMUM_SIZE.0, MAXIMUM_SIZE.0),
-                clamp(height + position.y - origin.y, MINIMUM_SIZE.1, MAXIMUM_SIZE.1),
-            );
+            // En affichage réduit, seule la largeur se règle : la hauteur est celle du bandeau.
+            let new_height = if self.settings.reduced { height } else { clamp(height + position.y - origin.y, MINIMUM_SIZE.1, MAXIMUM_SIZE.1) };
+            return Action::Resize(clamp(width + position.x - origin.x, MINIMUM_SIZE.0, MAXIMUM_SIZE.0), new_height);
         }
         let next = self.button_at(x, y);
         if next != self.hover {
@@ -570,6 +582,8 @@ impl App {
         let measurement_changed = new.adapter_id != self.settings.adapter_id;
         let longer = new.history_seconds > self.settings.history_seconds;
         (new.x, new.y, new.width, new.height) = (self.settings.x, self.settings.y, self.settings.width, self.settings.height);
+        // L'affichage réduit se choisit dans le menu, pas dans la fenêtre des paramètres.
+        new.reduced = self.settings.reduced;
         new.dark = crate::theme::effective(new.follow_system_theme, new.dark);
         new.normalize();
         self.settings = new;
@@ -653,7 +667,10 @@ impl App {
         self.settings.x = Some(bounds.left);
         self.settings.y = Some(bounds.top);
         self.settings.width = (bounds.width() as f32 / scale).round() as i32;
-        self.settings.height = (bounds.height() as f32 / scale).round() as i32;
+        // En affichage réduit, la hauteur mémorisée reste celle de l'affichage complet.
+        if !self.settings.reduced {
+            self.settings.height = (bounds.height() as f32 / scale).round() as i32;
+        }
         self.settings.save(&path).err().map(|error| format!("Impossible d’enregistrer les paramètres :\n{error}"))
     }
 
@@ -829,7 +846,7 @@ fn message_box(hwnd: HWND, text: &str, style: MESSAGEBOX_STYLE) {
 }
 
 fn show_menu(hwnd: HWND, at: POINT) {
-    let Some((visible, on_top)) = with_app(|app| (app.visible(), app.settings.always_on_top)) else { return };
+    let Some((visible, on_top, reduced)) = with_app(|app| (app.visible(), app.settings.always_on_top, app.settings.reduced)) else { return };
     let Ok(menu) = (unsafe { CreatePopupMenu() }) else { return };
     let add = |flags: MENU_ITEM_FLAGS, id: usize, text: &str| {
         let text = wide(text);
@@ -842,6 +859,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
     add(MF_STRING, MENU_TOGGLE, if visible { "Masquer" } else { "Afficher" });
     add(MF_STRING, MENU_SETTINGS, "Paramètres…");
     add(MF_STRING, MENU_USAGE, "Consommation…");
+    add(MF_STRING | if reduced { MF_CHECKED } else { MF_UNCHECKED }, MENU_REDUCED, "Affichage réduit (débits seuls)");
     add(MF_STRING | if on_top { MF_CHECKED } else { MF_UNCHECKED }, MENU_ON_TOP, "Toujours au premier plan");
     add(MF_STRING, MENU_RESET, "Remettre les compteurs à zéro");
     add(MF_STRING, MENU_EXPORT, "Exporter le graphique en CSV…");
@@ -874,6 +892,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
             Action::None
         }
         MENU_QUIT => Action::Close,
+        MENU_REDUCED => Action::Reduce(!reduced),
         MENU_SETTINGS => Action::Settings,
         MENU_USAGE => Action::Usage,
         MENU_EXPORT => Action::Export,
@@ -975,8 +994,40 @@ fn perform(hwnd: HWND, action: Action) {
                 message_box(hwnd, &error, MB_OK | MB_ICONWARNING);
             }
         },
+        Action::Reduce(reduced) => {
+            with_app(|app| {
+                if reduced && !app.settings.reduced {
+                    // La hauteur de l'affichage complet est mémorisée pour le retour.
+                    app.settings.height = (app.client_size().1 as f32 / app.scale_factor()).round() as i32;
+                }
+                app.settings.reduced = reduced;
+                app.hover = -1;
+            });
+            fit_window(hwnd);
+            if let Some(Some(error)) = with_app(App::save_settings) {
+                message_box(hwnd, &error, MB_OK | MB_ICONWARNING);
+            }
+        }
         Action::Warn(text) => message_box(hwnd, &text, MB_OK | MB_ICONWARNING),
     }
+}
+
+/// Donne à la fenêtre la taille de son mode d'affichage. Le bord bas ne bouge pas : le bandeau des
+/// débits reste où il est, le graphique apparaît ou disparaît au-dessus. Hors de tout accès à l'état.
+fn fit_window(hwnd: HWND) {
+    let Some((width, height)) = with_app(|app| app.wanted_size()) else { return };
+    let bounds = window_bounds(hwnd);
+    if bounds.height() != height {
+        let wanted = Bounds::new(bounds.left, bounds.bottom - height, width, height);
+        let placed = placement::clamp_into(wanted, working_area(Some(POINT { x: bounds.left, y: bounds.bottom - 1 })));
+        unsafe {
+            let _ = SetWindowPos(hwnd, None, placed.left, placed.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+    with_app(|app| {
+        app.refresh_pointer();
+        app.render();
+    });
 }
 
 /// Contrôle interne, en diagnostic : envoie à la fenêtre les messages qu'émettraient la souris
@@ -1021,6 +1072,21 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
     let usage_checks = usage_check(hwnd);
     let settings_checks = settings_check(hwnd, path);
 
+    // Affichage réduit : seul le bandeau des débits reste, le bord bas ne bouge pas, puis retour à la taille d'avant.
+    let place = || {
+        let bounds = window_bounds(hwnd);
+        (bounds.left, bounds.bottom, bounds.width(), bounds.height())
+    };
+    let full = place();
+    perform(hwnd, Action::Reduce(true));
+    let (band, reduced) = (with_app(|app| app.wanted_size().1).unwrap_or(0), place());
+    let reduced_to_rates = band > 0 && band < full.3 / 2 && reduced == (full.0, full.1, full.2, band);
+    send(WM_MOUSEMOVE, 0, pack(full.2 - (69.0 * scale) as i32, (18.0 * scale) as i32));
+    let reduced_without_buttons = state().1 == -1;
+    send(WM_MOUSELEAVE, 0, 0);
+    perform(hwnd, Action::Reduce(false));
+    let reduced_restores = place() == full;
+
     send(WM_KEYDOWN, VK_ESCAPE.0 as usize, 0);
     let escape_hides = !state().2;
 
@@ -1037,6 +1103,9 @@ fn self_check(hwnd: HWND, path: &Path) -> bool {
         ("SnapBottom", snap_bottom),
         ("FreeAwayFromEdges", free),
         ("KeptInsideWorkingArea", kept_inside),
+        ("ReducedShowsOnlyRates", reduced_to_rates),
+        ("ReducedHasNoHeaderButtons", reduced_without_buttons),
+        ("ReducedRestoresFullSize", reduced_restores),
         ("EscapeHides", escape_hides),
     ];
     checks.extend(restore_checks);
@@ -1302,6 +1371,8 @@ pub fn apply_settings(settings: Settings) {
     if let Some(settings) = with_app(|app| app.settings.clone()) {
         usage_window::apply_settings(&settings);
     }
+    // En affichage réduit, la hauteur suit la police, le bandeau compact et le cadre.
+    fit_window(hwnd);
     let error = with_app(|app| {
         app.update_tray_tip();
         app.refresh_tooltip();
@@ -1419,9 +1490,13 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
             // La taille logique est conservée ; Windows propose la nouvelle position.
             let suggested = unsafe { *(lparam.0 as *const RECT) };
             let scale = high_word(wparam.0 as isize) as f32 / 96.0;
-            if let Some((width, height)) = with_app(|app| (app.settings.width, app.settings.height)) {
+            let logical = with_app(|app| {
+                let height = if app.settings.reduced { render::reduced_height(&app.fonts, &app.settings) } else { app.settings.height as f32 };
+                (app.settings.width as f32, height)
+            });
+            if let Some((width, height)) = logical {
                 unsafe {
-                    let (width, height) = ((width as f32 * scale).round() as i32, (height as f32 * scale).round() as i32);
+                    let (width, height) = ((width * scale).round() as i32, (height * scale).round() as i32);
                     let _ = SetWindowPos(hwnd, None, suggested.left, suggested.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
                 }
             }
@@ -1557,7 +1632,8 @@ pub fn run(options: Options) -> i32 {
         };
         // La taille mémorisée est en pixels logiques : l'échelle est celle de l'écran d'arrivée.
         let scale = dpi_scale(hwnd);
-        let (width, height) = ((settings.width as f32 * scale).round() as i32, (settings.height as f32 * scale).round() as i32);
+        let logical_height = if settings.reduced { render::reduced_height(&Fonts::new(&settings), &settings) } else { settings.height as f32 };
+        let (width, height) = ((settings.width as f32 * scale).round() as i32, (logical_height * scale).round() as i32);
         let wanted = match saved {
             Some((x, y)) => Bounds::new(x, y, width, height),
             None => {

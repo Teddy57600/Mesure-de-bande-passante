@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-2.3.0-0078FF?style=flat-square" alt="Version 2.3.0" />
+<img src="https://img.shields.io/badge/version-2.4.0-0078FF?style=flat-square" alt="Version 2.4.0" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/Rust-Win32-B7410E?style=flat-square" alt="Rust, API Windows" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -41,7 +41,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 | 📈 **Trafic en direct** | Courbes de réception et d’envoi, maximum et moyenne sur la période affichée. |
 | 🫧 **Valeurs plus calmes** | Lissage adaptatif : stable sous 1 Mo/s, réactif au-dessus. |
 | 🎨 **Votre apparence** | Couleurs, polices, grille, cadre, marges et bandeau compact. |
-| 🪟 **Une présence discrète** | En-tête au survol, zone de notification et accrochage aux bords de l’écran. |
+| 🪟 **Une présence discrète** | En-tête au survol, affichage réduit aux seuls débits, zone de notification et accrochage aux bords de l’écran. |
 | 🗃️ **Des données conservées** | Chaque mesure enregistrée dans SQLite ; graphique retrouvé au lancement ; export CSV. |
 | 📊 **Votre consommation** | Volumes par heure, par jour et par mois, totaux sur 7 et 30 jours, export CSV. |
 | ⚙️ **Des réglages indépendants** | Fréquence des mesures, période du graphique et lissage configurés séparément. |
@@ -57,6 +57,10 @@ Les captures suivantes utilisent des données de démonstration. Le widget réel
 Au survol :
 
 ![Widget survolé](docs/widget-modern-hover.png)
+
+En affichage réduit (version 2.4.0), seuls les débits restent :
+
+![Widget en affichage réduit](docs/widget-reduced.png)
 
 <a id="demarrage"></a>
 
@@ -81,12 +85,13 @@ L’application est écrite en **Rust**, directement sur l’API Windows. L’ex
 - **Glisser la fenêtre** pour la déplacer ; tirer son coin inférieur droit pour la redimensionner.
 - Pendant le déplacement, le widget **accroche aux quatre bords** à environ 8 px (adaptés à la mise à l’échelle Windows). Éloigner la souris du bord le détache, même en déplaçant lentement la souris. Le point de prise initial reste la référence pendant tout le déplacement. Le widget reste dans la zone utilisable du moniteur sous le pointeur, au-dessus d’une barre des tâches en bas ou à côté d’une barre latérale. Déplacer le pointeur sur un autre écran pour y faire passer le widget. **Général → Déplacement → Accrocher aux bords de l’écran**, activé par défaut, permet de désactiver ce comportement. La position est mémorisée à la fin du déplacement.
 - Le **bandeau supérieur** (titre, carte réseau et boutons) apparaît uniquement lorsque la souris survole le widget. Hors survol, le graphique récupère cet espace ; les débits restent visibles en bas.
+- **Clic droit → Affichage réduit (débits seuls)** (version 2.4.0) : le graphique et le bandeau supérieur disparaissent, le widget ne garde que les débits de réception et d’envoi. Le bord bas ne bouge pas ; la même commande, cochée, rend le graphique à sa taille d’avant. Dans ce mode, le widget se déplace toujours en le faisant glisser, son coin inférieur droit ne règle plus que la largeur, et les paramètres s’ouvrent par double-clic ou clic droit. Le choix est mémorisé d’un lancement à l’autre ; les mesures, l’historique et la consommation continuent comme avant.
 - **Roue dentée**, **double-clic** ou **clic droit → Paramètres** : configurer le widget.
 - Si le widget est visible, les paramètres s’ouvrent à côté, avec un espace de 12 px adapté à l’échelle Windows. Le placement cherche une place libre à droite, à gauche, au-dessus ou au-dessous, puis sur les autres écrans, en respectant la barre des tâches. Si les dimensions des écrans ne permettent aucune disposition sans recouvrement, il minimise la surface recouverte.
 - **−** ou **Échap** : masquer le widget dans la zone de notification près de l’horloge. Son icône peut se trouver dans le menu des icônes masquées de Windows.
 - **Double-clic sur l’icône** : afficher le widget.
 - **×** ou **Quitter** : arrêter l’application.
-- **Clic droit** : ouvrir la [consommation](#consommation), activer le premier plan, remettre les compteurs à zéro ou exporter le graphique en CSV.
+- **Clic droit** : ouvrir la [consommation](#consommation), passer en affichage réduit, activer le premier plan, remettre les compteurs à zéro ou exporter le graphique en CSV.
 - Survoler le widget : consulter les volumes reçus/envoyés depuis le lancement ou la dernière remise à zéro.
 
 La position, les dimensions et les paramètres sont mémorisés dans `%LOCALAPPDATA%\MiniDebit\settings.json`. Fermer l’application puis supprimer ce fichier, ainsi que `settings.json.bak`, pour retrouver les valeurs par défaut. Depuis la version 2.0.1, chaque enregistrement garde le fichier précédent dans `settings.json.bak`. Si `settings.json` est illisible au lancement, MiniDébit le met de côté sous le nom `settings.illisible-….json`, reprend cette copie de secours (ou, à défaut, les valeurs par défaut) et le signale par un message.

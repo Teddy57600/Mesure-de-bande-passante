@@ -44,6 +44,8 @@ pub struct Scene<'a> {
     pub peak: TrafficPeak,
     pub average: TrafficAverage,
     pub header: bool,
+    /// Affichage réduit : seul le bandeau des débits est dessiné, sur toute la fenêtre.
+    pub reduced: bool,
     /// Bouton survolé du bandeau : 0 paramètres, 1 masquer, 2 quitter ; -1 aucun.
     pub hover: i32,
     pub caption: &'a str,
@@ -90,6 +92,28 @@ pub fn paint(g: &Graphics, fonts: &Fonts, scene: &Scene) {
     let palette = Palette::new(dark);
     let (w, h) = (scene.width, scene.height);
     g.fill_rect(graph.background(dark).opaque(), rect(0.0, 0.0, w, h));
+    if scene.reduced {
+        // Ni en-tête, ni graphique : le bandeau des débits occupe la fenêtre, cadre compris.
+        let inset = settings.frame.inset();
+        let layout = RateLayout::measure(fonts, settings.rates.compact);
+        let band = rect(inset, inset, w - 2.0 * inset, h - 2.0 * inset);
+        g.fill_rect(settings.rates.background(graph, dark).opaque(), band);
+        rates(
+            g,
+            rect(inset, ((h - layout.height) / 2.0).max(inset), w - 2.0 * inset, layout.height),
+            &units::rate(scene.displayed_down, settings.bits),
+            &units::rate(scene.displayed_up, settings.bits),
+            settings,
+            fonts,
+            &layout,
+        );
+        if scene.header {
+            // Poignée de redimensionnement en largeur, au survol.
+            g.draw_line(&Pen::new(palette.muted.opaque(), 1.0), w - 12.0, h - 7.0, w - 7.0, h - 12.0);
+        }
+        frame(g, rect(0.0, 0.0, w, h), settings);
+        return;
+    }
     if scene.header {
         g.fill_ellipse(graph.reception().opaque(), rect(13.0, 14.0, 6.0, 6.0));
         header_text(g, "MINIDÉBIT", &fonts.title, palette.foreground, rect(25.0, 8.0, 105.0, 20.0), ALIGN_NEAR);
@@ -382,6 +406,11 @@ pub fn frame(g: &Graphics, bounds: RectF, settings: &Settings) {
     let pen = Pen::new(frame.color(settings.dark).opaque(), width).dash(dash(frame.style));
     let shape = rect(bounds.X + width / 2.0, bounds.Y + width / 2.0, (bounds.Width - width).max(1.0), (bounds.Height - width).max(1.0));
     g.draw_path(&pen, &Path::round(shape, (CORNER_RADIUS - width / 2.0).max(1.0)));
+}
+
+/// Hauteur du widget en affichage réduit : le bandeau des débits et le cadre, en pixels logiques.
+pub fn reduced_height(fonts: &Fonts, settings: &Settings) -> f32 {
+    (RateLayout::measure(fonts, settings.rates.compact).height + 2.0 * settings.frame.inset()).ceil()
 }
 
 /// Hauteur du bandeau des débits pour ces réglages, en pixels logiques.

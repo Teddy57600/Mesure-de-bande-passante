@@ -5,6 +5,7 @@
 #                           enregistrer, annuler, saisies invalides (messages envoyés aux fenêtres)
 #   widget-apres-parametres.png   widget après l'enregistrement fait par le contrôle interne
 #   widget-demo*.png        captures sur données de démonstration, sans et avec le bandeau du survol
+#   reglages-reduit.json, widget-reduit*.png   affichage réduit (bandeau des débits seul), sans et avec survol
 #   parametres-*.png        les six onglets de la fenêtre des paramètres (réglages par défaut)
 #   consommation-*.png     fenêtre Consommation sur données de démonstration : 24 h, 7 j, 30 j, 90 j, 12 mois, thème sombre
 #   consommation-format*.png, consommation-copie.png   la même fenêtre lisant une base jetable, ou la copie
@@ -104,6 +105,25 @@ foreach ($capture in @(
     Test-Capture $image
 }
 "Réglages d'essai : $results\widget-sombre.png et parametres-sombre-*.png"
+
+# Affichage réduit, avec les valeurs du profil livré : la fenêtre n'a que la hauteur du bandeau des débits.
+$reduced = "$results\reglages-reduit.json"
+@{
+    ConfigurationVersion = 2; Reduced = $true; Width = 322; Height = 174; HistorySeconds = 180; OpacityPercent = 90
+    Rates = @{ Compact = $true; FontSizePixels = 16; Style = 1; SmoothingLevel = 1 }
+    Frame = @{ Enabled = $true; ColorHex = '#DFE8F2'; WidthPixels = 1 }
+} | ConvertTo-Json -Depth 4 | Set-Content $reduced -Encoding utf8
+Remove-Item "$results\widget-reduit.png", "$results\widget-reduit-survol.png" -ErrorAction SilentlyContinue
+Invoke-Diagnostic @('--capture', "`"$results\widget-reduit.png`"", '--capture-hover', "`"$results\widget-reduit-survol.png`"", '--demo-chart',
+    '--diagnostic-settings', "`"$reduced`"") 25
+Add-Type -AssemblyName System.Drawing
+foreach ($name in 'widget-reduit.png', 'widget-reduit-survol.png') {
+    if (-not (Test-Path "$results\$name")) { throw "Capture absente : $name" }
+    $image = [System.Drawing.Image]::FromFile("$results\$name")
+    $size = "$($image.Width) x $($image.Height)"; $flat = $image.Height * 4 -lt $image.Width; $image.Dispose()
+    if (-not $flat) { throw "Affichage réduit : $name mesure $size, le graphique est encore là." }
+}
+"Affichage réduit : $results\widget-reduit.png ($size)"
 
 if (-not $SansMesure) {
     Invoke-Diagnostic @('--smoke-report', "`"$results\smoke.json`"", '--capture', "`"$results\widget-reel.png`"") 50

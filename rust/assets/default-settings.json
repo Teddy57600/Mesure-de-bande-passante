@@ -8,6 +8,7 @@
   "FollowSystemTheme": true,
   "AlwaysOnTop": true,
   "HideInFullscreen": false,
+  "Reduced": false,
   "StartHidden": false,
   "SnapToEdges": true,
   "ShowPublicIpv4": true,
