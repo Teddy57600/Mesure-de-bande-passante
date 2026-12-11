@@ -1,6 +1,6 @@
 [package]
 name = "minidebit"
-version = "2.0.2"
+version = "2.0.3"
 edition = "2024"
 description = "MiniDébit — widget de mesure du trafic réseau"
 build = "build.rs"

@@ -31,7 +31,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VIRTUAL_KEY, VK_CONTROL, VK_ESCAPE, VK_F5, VK_LEFT, VK_OEM_COMMA,
     VK_RETURN, VK_RIGHT,
 };
-use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
+use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, PWSTR, w};
 
@@ -115,6 +115,8 @@ struct App {
     /// Enregistre chaque mesure dans la base ; absent sans base.
     recorder: Option<history::Recorder>,
     startup: Option<crate::startup::Registration>,
+    /// Un échec d'enregistrement en cours a déjà été signalé à l'utilisateur.
+    storage_alerted: bool,
     /// Seule la dernière lecture demandée est fusionnée.
     restore_ticket: usize,
     restored_samples: usize,
@@ -227,6 +229,7 @@ impl App {
         if let Some(recorder) = &self.recorder {
             recorder.record(&self.current, &self.monitor.active_adapter_key, &self.monitor.status, self.settings.interval_ms);
         }
+        self.watch_storage();
         self.sample_count += 1;
         self.history.push_back(self.current);
         self.trim_history();
@@ -245,6 +248,38 @@ impl App {
         if self.visible() {
             self.render();
         }
+    }
+
+    /// Prévient une fois, par une notification près de l'horloge, quand l'historique cesse de
+    /// s'écrire ; l'infobulle du widget le rappelle tant que l'échec dure.
+    fn watch_storage(&mut self) {
+        let failure = self.recorder.as_ref().and_then(history::Recorder::error);
+        match (failure, self.storage_alerted) {
+            (Some(error), false) => {
+                self.storage_alerted = true;
+                let shown = self.notify("Historique non enregistré", &format!("MiniDébit réessaie régulièrement ; les mesures attendent en mémoire. {error}"));
+                crate::log::write(if shown { "Notification d'échec d'enregistrement affichée" } else { "Notification d'échec d'enregistrement non affichée" });
+            }
+            (None, true) => self.storage_alerted = false,
+            _ => {}
+        }
+    }
+
+    /// Notification Windows attachée à l'icône de la zone de notification ; faux sans icône.
+    fn notify(&self, title: &str, text: &str) -> bool {
+        if !self.tray {
+            return false;
+        }
+        let mut data = self.tray_data();
+        data.uFlags |= NIF_INFO;
+        data.dwInfoFlags = NIIF_WARNING;
+        for (slot, unit) in data.szInfoTitle.iter_mut().zip(title.encode_utf16().take(63)) {
+            *slot = unit;
+        }
+        for (slot, unit) in data.szInfo.iter_mut().zip(text.encode_utf16().take(255)) {
+            *slot = unit;
+        }
+        unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) }.as_bool()
     }
 
     fn configure_recorder(&mut self) {
@@ -655,8 +690,9 @@ impl App {
         } else {
             String::new()
         };
+        let alert = if self.storage_alerted { "⚠ Historique non enregistré : nouveaux essais en cours\n" } else { "" };
         let text = format!(
-            "{}\nSession : ↓ {}   ↑ {}\n{average}Échelle : {} • Période : {}\nGlisser pour déplacer • coin inférieur droit pour redimensionner",
+            "{alert}{}\nSession : ↓ {}   ↑ {}\n{average}Échelle : {} • Période : {}\nGlisser pour déplacer • coin inférieur droit pour redimensionner",
             self.adapter_caption(),
             units::volume(self.monitor.total_down()),
             units::volume(self.monitor.total_up()),
@@ -1481,6 +1517,7 @@ pub fn run(options: Options) -> i32 {
             recorder: history_path.clone().map(|path| history::Recorder::new(path, std::time::Duration::from_secs(30))),
             history_path,
             startup,
+            storage_alerted: false,
             restore_ticket: 0,
             restored_samples: 0,
             restored: channel(),
