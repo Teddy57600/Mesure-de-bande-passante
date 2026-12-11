@@ -1283,6 +1283,9 @@ fn settings_check(hwnd: HWND, report: &Path) -> Vec<(&'static str, bool)> {
     let Some(controls) = open() else { return vec![("SettingsOpen", false)] };
     let window = controls.window;
     checks.push(("SettingsOpen", settings_window::handle() == Some(window) && unsafe { IsWindowVisible(window) }.as_bool()));
+    // La hauteur suit l'onglet le plus haut : elle doit rester sous celle d'un écran de 1080 px, barre des tâches déduite.
+    let logical_height = window_bounds(window).height() as f32 / dpi_scale(window);
+    checks.push(("SettingsFitA1080Screen", logical_height > 400.0 && logical_height <= settings_window::TALLEST_WINDOW as f32));
     // Placée à côté du widget : dans une zone utilisable, sans le recouvrir.
     let (placed, widget) = (window_bounds(window), window_bounds(hwnd));
     let inside = crate::screen::working_areas(widget).iter().any(|area| area.contains(&placed));

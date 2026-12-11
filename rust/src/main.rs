@@ -72,7 +72,7 @@ fn run() -> i32 {
     let diagnostic = capture.is_some() || capture_hover.is_some() || report.is_some() || self_check.is_some();
 
     // Captures de la fenêtre des paramètres, seule, pour la documentation : une option par onglet.
-    let tabs = ["--capture-settings", "--capture-graph-settings", "--capture-rate-settings", "--capture-history-settings", "--capture-frame-settings", "--capture-max-settings"];
+    let tabs = ["--capture-settings", "--capture-display-settings", "--capture-graph-settings", "--capture-rate-settings", "--capture-history-settings", "--capture-frame-settings", "--capture-max-settings"];
     if let Some((tab, path)) = tabs.iter().enumerate().rev().find_map(|(tab, name)| Some((tab, argument(&arguments, name)?))) {
         let mut settings = argument(&arguments, "--diagnostic-settings").map_or_else(Settings::create_defaults, |path| Settings::load(&path));
         if has("--compact") {

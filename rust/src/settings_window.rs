@@ -34,9 +34,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
-/// Origine des pages d'onglet et taille de la zone cliente, en pixels logiques.
+/// Origine des pages d'onglet et largeur de la zone cliente, en pixels logiques. La hauteur de la
+/// fenêtre n'est pas fixée : elle suit l'onglet le plus haut (`Ui::end`, `client_height`).
 const PAGE: (i32, i32) = (28, 109);
-const CLIENT: (i32, i32) = (560, 690);
+const CLIENT_WIDTH: i32 = 560;
+/// Onglets, dans l'ordre : les options de capture de `main.rs` suivent le même ordre.
+const TABS: [&str; 7] = ["Général", "Affichage", "Graphique", "Débits", "Historique", "Cadre", "Texte Max"];
+/// Hauteur logique maximale de la fenêtre, barre de titre comprise : elle doit tenir sur un écran
+/// de 1080 px de haut, barre des tâches déduite. Au-delà, répartir les réglages sur un onglet de plus.
+pub const TALLEST_WINDOW: i32 = 1032;
+
+/// Bas du cadre de la page d'onglet, pour un contenu de cette hauteur.
+fn page_bottom(content: i32) -> i32 {
+    PAGE.1 + content + 4
+}
+
+/// Hauteur de la zone cliente : pages, puis boutons du bas.
+fn client_height(content: i32) -> i32 {
+    page_bottom(content) + 16 + 34 + 17
+}
 /// Page des contrôles toujours visibles (titre, onglets, boutons du bas).
 const COMMON: usize = usize::MAX;
 /// Les textes d'aide, grisés, reçoivent un identifiant à partir de celui-ci.
@@ -233,9 +249,35 @@ struct Ui {
     next_hint: i32,
     page: usize,
     pages: Vec<(HWND, usize)>,
+    /// Mise en page calculée : prochaine position libre de la page en cours, de haut en bas.
+    cursor: i32,
+    /// Hauteur du contenu de la page la plus haute.
+    content: i32,
 }
 
 impl Ui {
+    /// Commence une page d'onglet : ses éléments s'empilent ensuite dans l'ordre de leur création.
+    fn begin(&mut self, page: usize) {
+        (self.page, self.cursor) = (page, 12);
+    }
+
+    /// Termine la page : la fenêtre prendra la hauteur de la page la plus haute.
+    fn end(&mut self) {
+        self.content = self.content.max(self.cursor);
+        self.page = COMMON;
+    }
+
+    fn space(&mut self, height: i32) {
+        self.cursor += height;
+    }
+
+    /// Réserve une bande de cette hauteur sur toute la largeur de la page ; renvoie son haut.
+    fn band(&mut self, height: i32) -> i32 {
+        let top = self.cursor;
+        self.cursor += height;
+        top
+    }
+
     fn px(&self, value: i32) -> i32 {
         (value as f32 * self.scale).round() as i32
     }
@@ -272,22 +314,23 @@ impl Ui {
         hwnd
     }
 
-    /// Texte, en coordonnées de page.
-    fn label(&mut self, text: &str, x: i32, y: i32, width: i32, height: i32) -> HWND {
-        let id = self.id();
-        self.create(w!("STATIC"), text, SS_NOPREFIX, false, PAGE.0 + x, PAGE.1 + y, width, height, id)
+    /// Texte sur toute la largeur de la page.
+    fn label(&mut self, text: &str, height: i32) -> HWND {
+        let (id, y) = (self.id(), self.band(height));
+        self.create(w!("STATIC"), text, SS_NOPREFIX, false, PAGE.0 + 12, PAGE.1 + y, 476, height, id)
     }
 
-    /// Texte d'aide grisé.
-    fn hint(&mut self, text: &str, x: i32, y: i32, width: i32, height: i32) -> HWND {
+    /// Texte d'aide grisé ; sa hauteur suit son nombre de lignes.
+    fn hint(&mut self, text: &str) -> HWND {
         self.next_hint += 1;
-        let id = self.next_hint;
-        self.create(w!("STATIC"), text, SS_NOPREFIX, false, PAGE.0 + x, PAGE.1 + y, width, height, id)
+        let (id, height) = (self.next_hint, text.lines().count() as i32 * 20 + 6);
+        let y = self.band(height);
+        self.create(w!("STATIC"), text, SS_NOPREFIX, false, PAGE.0 + 12, PAGE.1 + y, 476, height, id)
     }
 
-    /// Libellé d'une ligne du tableau ; renvoie la cellule du contrôle (x, y, largeur, hauteur).
-    fn row(&mut self, row: i32, height: i32, text: &str) -> (i32, i32, i32, i32) {
-        let y = 12 + row * height;
+    /// Ligne suivante du tableau : pose son libellé et renvoie la cellule du contrôle (x, y, largeur, hauteur).
+    fn row(&mut self, height: i32, text: &str) -> (i32, i32, i32, i32) {
+        let y = self.band(height);
         let id = self.id();
         self.create(w!("STATIC"), text, SS_NOPREFIX | SS_CENTERIMAGE, false, PAGE.0 + 15, PAGE.1 + y + 3, 189, height - 6, id);
         (PAGE.0 + 210, PAGE.1 + y + 3, 275, height - 6)
@@ -335,16 +378,19 @@ impl Ui {
         (ColorField { button, automatic, hex: if value.is_empty() { hex(fallback) } else { value.to_string() } }, id)
     }
 
-    fn button(&mut self, text: &str, x: i32, y: i32, width: i32, height: i32) -> i32 {
-        let id = self.id();
-        self.create(w!("BUTTON"), text, WS_TABSTOP.0, false, PAGE.0 + x, PAGE.1 + y, width, height, id);
+    /// Bouton au bord gauche de la page.
+    fn button(&mut self, text: &str, height: i32) -> i32 {
+        let (id, y) = (self.id(), self.band(height));
+        self.create(w!("BUTTON"), text, WS_TABSTOP.0, false, PAGE.0 + 12, PAGE.1 + y, 256, height, id);
         id
     }
 
-    /// Zone d'aperçu, dessinée par la fenêtre.
-    fn preview(&mut self, x: i32, y: i32, width: i32, height: i32) -> HWND {
-        let id = self.id();
-        self.create(w!("STATIC"), "", SS_OWNERDRAW, false, PAGE.0 + x, PAGE.1 + y, width, height, id)
+    /// Zone d'aperçu, dessinée par la fenêtre, précédée de son titre. `reserved` : place gardée
+    /// pour un aperçu dont la hauteur change avec les réglages.
+    fn preview(&mut self, height: i32, reserved: i32) -> HWND {
+        self.label("Aperçu · données d’exemple", 24);
+        let (id, y) = (self.id(), self.band(reserved.max(height)));
+        self.create(w!("STATIC"), "", SS_OWNERDRAW, false, PAGE.0 + 12, PAGE.1 + y, 476, height, id)
     }
 }
 
@@ -356,6 +402,8 @@ struct State {
     /// Réglages en cours d'édition ; les polices choisies n'existent que là.
     draft: Settings,
     pages: Vec<(HWND, usize)>,
+    /// Hauteur du contenu de la page la plus haute, en pixels logiques.
+    content: i32,
     tabs: HWND,
     actions: HashMap<i32, Act>,
     adapter: HWND,
@@ -405,6 +453,8 @@ struct State {
 thread_local! {
     static STATE: RefCell<Option<State>> = const { RefCell::new(None) };
     static HANDLE: Cell<isize> = const { Cell::new(0) };
+    /// Hauteur du contenu de la page la plus haute : lue par le dessin, même pendant un accès à l'état.
+    static CONTENT: Cell<i32> = const { Cell::new(0) };
     static BRUSH: Cell<isize> = const { Cell::new(0) };
     static CUSTOM_COLORS: Cell<[COLORREF; 16]> = const { Cell::new([COLORREF(0x00FF_FFFF); 16]) };
 }
@@ -858,7 +908,8 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
                 // Cadre de la page d'onglet.
                 let scale = dpi_scale(hwnd);
                 let px = |value: i32| (value as f32 * scale).round() as i32;
-                let page = RECT { left: px(24), top: px(107), right: px(536), bottom: px(623) };
+                let content = CONTENT.get();
+                let page = RECT { left: px(24), top: px(107), right: px(536), bottom: px(page_bottom(content)) };
                 let border = CreateSolidBrush(colorref(Rgb::new(217, 222, 230)));
                 FrameRect(hdc, &page, border);
                 let _ = DeleteObject(border.into());
@@ -988,10 +1039,14 @@ pub fn open(
         let hwnd =
             CreateWindowExW(extended, class_name, PCWSTR(title.as_ptr()), style, anchor.0, anchor.1, 100, 100, owner, None, Some(instance), None)
                 .ok()?;
-        // L'échelle est celle de l'écran où la fenêtre vient d'être créée.
+        // L'échelle est celle de l'écran où la fenêtre vient d'être créée. Les contrôles sont créés
+        // d'abord : la hauteur de la fenêtre est celle de l'onglet le plus haut.
         let scale = dpi_scale(hwnd);
+        let state = build(hwnd, instance, owner, scale, settings, history, storage_status, startup);
+        CONTENT.set(state.content);
+        let client = (CLIENT_WIDTH, client_height(state.content));
         let mut frame =
-            RECT { left: 0, top: 0, right: (CLIENT.0 as f32 * scale).round() as i32, bottom: (CLIENT.1 as f32 * scale).round() as i32 };
+            RECT { left: 0, top: 0, right: (client.0 as f32 * scale).round() as i32, bottom: (client.1 as f32 * scale).round() as i32 };
         let _ = AdjustWindowRectExForDpi(&mut frame, style, false, extended, GetDpiForWindow(hwnd));
         let (width, height) = (frame.right - frame.left, frame.bottom - frame.top);
         let (x, y) = match beside {
@@ -1000,7 +1055,6 @@ pub fn open(
         };
         let _ = SetWindowPos(hwnd, None, x, y, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
 
-        let state = build(hwnd, instance, owner, scale, settings, history, storage_status, startup);
         STATE.with(|cell| *cell.borrow_mut() = Some(state));
         HANDLE.set(hwnd.0 as isize);
         with_state(State::refresh);
@@ -1014,7 +1068,6 @@ pub fn open(
 fn color_row(
     ui: &mut Ui,
     actions: &mut HashMap<i32, Act>,
-    row: i32,
     height: i32,
     label: &str,
     value: &str,
@@ -1022,7 +1075,7 @@ fn color_row(
     automatic: Option<&str>,
     index: usize,
 ) -> ColorField {
-    let cell = ui.row(row, height, label);
+    let cell = ui.row(height, label);
     let (field, id) = ui.color(cell, value, fallback, automatic);
     actions.insert(id, Act::Color(index));
     field
@@ -1030,7 +1083,7 @@ fn color_row(
 
 fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, settings: &Settings, history_path: &str, storage_status: &str, startup: Option<Registration>) -> State {
     let fonts = [create_font(scale, 9.5, false), create_font(scale, 16.0, true)];
-    let mut ui = Ui { parent: hwnd, instance, font: fonts[0], scale, next_id: 100, next_hint: FIRST_HINT, page: COMMON, pages: Vec::new() };
+    let mut ui = Ui { parent: hwnd, instance, font: fonts[0], scale, next_id: 100, next_hint: FIRST_HINT, page: COMMON, pages: Vec::new(), cursor: 0, content: 0 };
     let mut actions = HashMap::new();
     let styles = ["Continu", "Pointillé", "Tirets"];
     let (graph, rates, frame) = (&settings.graph, &settings.rates, &settings.frame);
@@ -1044,14 +1097,14 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
     ui.create(w!("STATIC"), "Enregistrez pour appliquer vos réglages au widget.", SS_NOPREFIX, false, 25, 54, 500, 22, id);
     let id = ui.id();
     let tabs = ui.create(WC_TABCONTROLW, "", WS_TABSTOP.0 | WS_CLIPSIBLINGS.0, false, 24, 83, 512, 25, id);
-    for (index, name) in ["Général", "Graphique", "Débits", "Historique", "Cadre", "Texte Max"].into_iter().enumerate() {
+    for (index, name) in TABS.into_iter().enumerate() {
         let mut name = wide(name);
         let item = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(name.as_mut_ptr()), ..Default::default() };
         send(tabs, TCM_INSERTITEMW, index, &item as *const _ as isize);
     }
 
-    // Général.
-    ui.page = 0;
+    // Général : ce qui est mesuré et affiché.
+    ui.begin(0);
     let mut adapter_ids = vec!["auto".to_string(), "all".to_string()];
     let mut adapter_names = vec!["Automatique (une carte)".to_string(), "Toutes les cartes (cumul)".to_string()];
     let mut cards: Vec<_> = crate::monitor::os::adapters()
@@ -1070,160 +1123,167 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
         adapter_ids.push(settings.adapter_id.clone());
     }
     let selected = adapter_ids.iter().position(|id| *id == settings.adapter_id).unwrap_or(0) as i32;
-    let cell = ui.row(0, 32, "Carte réseau");
+    let cell = ui.row(32, "Carte réseau");
     let adapter = ui.combo(cell, &adapter_names.iter().map(String::as_str).collect::<Vec<_>>(), selected);
-    let cell = ui.row(1, 32, "Mesure toutes les (ms)");
+    let cell = ui.row(32, "Mesure toutes les (ms)");
     let interval = ui.number(cell, 250.0, 5000.0, settings.interval_ms as f64, 250.0, 0);
-    let cell = ui.row(2, 32, "Période affichée (min)");
+    let cell = ui.row(32, "Période affichée (min)");
     let history = ui.number(cell, 0.25, 60.0, settings.history_seconds as f64 / 60.0, 0.25, 2);
-    let cell = ui.row(3, 32, "Unités du débit");
+    let cell = ui.row(32, "Unités du débit");
     let units_combo = ui.combo(cell, &["Octets/s : Ko/s, Mo/s", "Bits/s : Mbit/s, Gbit/s"], settings.bits as i32);
-    let cell = ui.row(4, 32, "Apparence du widget");
-    let theme = ui.combo(cell, &["Sombre", "Clair", "Suivre Windows"], if settings.follow_system_theme { 2 } else if dark { 0 } else { 1 });
-    let cell = ui.row(5, 32, "Opacité du widget (%)");
-    let opacity = ui.number(cell, 35.0, 100.0, settings.opacity_percent as f64, 5.0, 0);
-    let cell = ui.row(6, 32, "Échelle (Mbit/s, 0 = auto)");
+    let cell = ui.row(32, "Échelle (Mbit/s, 0 = auto)");
     let fixed_scale = ui.number(cell, 0.0, 100_000.0, settings.fixed_scale_mbps, 1.0, 2);
-    let cell = ui.row(7, 32, "Affichage");
+    let cell = ui.row(32, "Adresse externe");
+    let show_public_ipv4 = ui.check(cell, "Afficher l’IPv4 publique", settings.show_public_ipv4);
+    ui.space(17);
+    ui.hint(
+        "La période affichée est indépendante du délai de mesure.\nLe cumul peut compter deux fois le trafic d’un VPN.\nIPv4 publique : recherche via ipify, toutes les 10 minutes, si la carte\nmesurée porte la route par défaut. Désactiver arrête les requêtes.",
+    );
+    ui.end();
+
+    // Affichage : la fenêtre du widget et son lancement.
+    ui.begin(1);
+    let cell = ui.row(32, "Apparence du widget");
+    let theme = ui.combo(cell, &["Sombre", "Clair", "Suivre Windows"], if settings.follow_system_theme { 2 } else if dark { 0 } else { 1 });
+    let cell = ui.row(32, "Opacité du widget (%)");
+    let opacity = ui.number(cell, 35.0, 100.0, settings.opacity_percent as f64, 5.0, 0);
+    let cell = ui.row(32, "Fenêtre");
     let on_top = ui.check((cell.0, cell.1, 108, cell.3), "Premier plan", settings.always_on_top);
     let hide_in_fullscreen = ui.check((cell.0 + 112, cell.1, cell.2 - 112, cell.3), "Masquer en plein écran", settings.hide_in_fullscreen);
-    let cell = ui.row(8, 32, "Affichage réduit");
+    let cell = ui.row(32, "Affichage réduit");
     let reduced = ui.check(cell, "Débits seuls, sans le graphique", settings.reduced);
-    let cell = ui.row(9, 32, "Au lancement");
+    let cell = ui.row(32, "Au lancement");
     let show_at_startup = ui.check(cell, "Afficher le widget", !settings.start_hidden);
-    let cell = ui.row(10, 32, "Démarrage");
+    let cell = ui.row(32, "Démarrage");
     let starts_with_windows = startup.as_ref().is_some_and(Registration::enabled);
     let start_with_windows = ui.check(cell, "Lancer MiniDébit avec Windows", starts_with_windows);
-    let cell = ui.row(11, 32, "Déplacement");
+    let cell = ui.row(32, "Déplacement");
     let snap = ui.check(cell, "Accrocher aux bords de l’écran", settings.snap_to_edges);
-    let cell = ui.row(12, 32, "Adresse externe");
-    let show_public_ipv4 = ui.check(cell, "Afficher l’IPv4 publique", settings.show_public_ipv4);
+    ui.space(17);
     ui.hint(
-        "Le cumul peut compter deux fois le trafic d’un VPN.\nIPv4 publique : recherche via ipify, toutes les 10 minutes, si la carte\nmesurée porte la route par défaut. Désactiver arrête les requêtes.",
-        12,
-        445,
-        476,
-        66,
+        "« Suivre Windows » applique le mode clair ou sombre de Windows.\nL’affichage réduit se choisit aussi par un clic droit sur le widget.\nMasqué, le widget reste accessible par son icône près de l’horloge.",
     );
+    ui.end();
 
     // Graphique.
-    ui.page = 1;
-
-    let down = color_row(&mut ui, &mut actions, 0, 30, "Couleur de réception", &graph.down_color, graph.reception(), None, DOWN);
-    let up = color_row(&mut ui, &mut actions, 1, 30, "Couleur d’envoi", &graph.up_color, graph.sending(), None, UP);
-    let background = color_row(&mut ui, &mut actions, 2, 30, "Fond du graphique", &graph.background_color, graph.background(dark), Some("Auto (thème)"), GRAPH_BACKGROUND);
-    let grid = color_row(&mut ui, &mut actions, 3, 30, "Couleur de la grille", &graph.grid_color, graph.grid(dark), Some("Auto (thème)"), GRID);
-    let cell = ui.row(4, 30, "Épaisseur du trait (px)");
+    ui.begin(2);
+    let down = color_row(&mut ui, &mut actions, 30, "Couleur de réception", &graph.down_color, graph.reception(), None, DOWN);
+    let up = color_row(&mut ui, &mut actions, 30, "Couleur d’envoi", &graph.up_color, graph.sending(), None, UP);
+    let background = color_row(&mut ui, &mut actions, 30, "Fond du graphique", &graph.background_color, graph.background(dark), Some("Auto (thème)"), GRAPH_BACKGROUND);
+    let grid = color_row(&mut ui, &mut actions, 30, "Couleur de la grille", &graph.grid_color, graph.grid(dark), Some("Auto (thème)"), GRID);
+    let cell = ui.row(30, "Épaisseur du trait (px)");
     let thickness = ui.number(cell, 0.5, 6.0, graph.line_width, 0.1, 1);
-    let cell = ui.row(5, 30, "Style des courbes");
+    let cell = ui.row(30, "Style des courbes");
     let line_style = ui.combo(cell, &styles, graph.line_style);
-    let cell = ui.row(6, 30, "Grille");
+    let cell = ui.row(30, "Grille");
     let show_grid = ui.check(cell, "Afficher la grille", graph.show_grid);
-    let cell = ui.row(7, 30, "Style de la grille");
+    let cell = ui.row(30, "Style de la grille");
     let grid_style = ui.combo(cell, &styles, graph.grid_style);
-    let cell = ui.row(8, 30, "Remplissage");
+    let cell = ui.row(30, "Remplissage");
     let fill = ui.check(cell, "Colorer sous les courbes", graph.fill_area);
-    let cell = ui.row(9, 30, "Opacité du remplissage (%)");
+    let cell = ui.row(30, "Opacité du remplissage (%)");
     let fill_opacity = ui.number(cell, 0.0, 100.0, graph.fill_opacity_percent as f64, 1.0, 0);
-    let cell = ui.row(10, 30, "Repères de la période");
+    let cell = ui.row(30, "Repères de la période");
     let show_maximum = ui.check((cell.0, cell.1, 92, cell.3), "Maximum", graph.show_maximum);
     let show_average = ui.check((cell.0 + 96, cell.1, 92, cell.3), "Moyenne", graph.show_average);
-    let cell = ui.row(11, 30, "Marge du graphique (px)");
+    let cell = ui.row(30, "Marge du graphique (px)");
     let margin = ui.number(cell, 0.0, 20.0, graph.margin_pixels as f64, 1.0, 0);
-    ui.label("Aperçu · données d’exemple", 12, 380, 300, 20);
-    let preview_graph = ui.preview(12, 404, 476, 70);
-    actions.insert(ui.button("Rétablir l’apparence par défaut", 12, 484, 256, 28), Act::ResetGraph);
+    ui.space(8);
+    let preview_graph = ui.preview(70, 0);
+    ui.space(10);
+    actions.insert(ui.button("Rétablir l’apparence par défaut", 28), Act::ResetGraph);
+    ui.end();
 
     // Débits.
-    ui.page = 2;
+    ui.begin(3);
     let rate_background =
-        color_row(&mut ui, &mut actions, 0, 40, "Fond du bandeau", &rates.background_color, rates.background(graph, dark), Some("Fond graphique"), RATE_BACKGROUND);
-    let rate_text = color_row(&mut ui, &mut actions, 1, 40, "Couleur du texte", &rates.text_color, rates.text(graph, dark, false), Some("Auto (contraste)"), RATE_TEXT);
-    let cell = ui.row(2, 40, "Police des débits");
+        color_row(&mut ui, &mut actions, 40, "Fond du bandeau", &rates.background_color, rates.background(graph, dark), Some("Fond graphique"), RATE_BACKGROUND);
+    let rate_text = color_row(&mut ui, &mut actions, 40, "Couleur du texte", &rates.text_color, rates.text(graph, dark, false), Some("Auto (contraste)"), RATE_TEXT);
+    let cell = ui.row(40, "Police des débits");
     let id = ui.id();
     ui.create(w!("BUTTON"), "Choisir la police…", WS_TABSTOP.0, false, cell.0, cell.1, cell.2, cell.3, id);
     actions.insert(id, Act::Font { maximum: false });
-    let cell = ui.row(3, 40, "Bandeau compact");
+    let cell = ui.row(40, "Bandeau compact");
     let compact = ui.check(cell, "Réduire les marges verticales", rates.compact);
-    let cell = ui.row(4, 40, "Lissage des valeurs");
+    let cell = ui.row(40, "Lissage des valeurs");
     let smoothing = ui.combo(cell, &["Désactivé", "Léger", "Modéré", "Fort"], rates.smoothing_level);
-    let font_description = ui.label("", 12, 227, 476, 30);
+    ui.space(15);
+    let font_description = ui.label("", 30);
+    ui.space(15);
     ui.hint(
         "« Fond graphique » reprend automatiquement la couleur du graphique.\nLa police s’applique aux valeurs et aux libellés Réception / Envoi.\nLissage : valeurs stables sous 1 Mo/s, plus réactives au-dessus.\nRéception et envoi séparés. Les mesures restent inchangées.",
-        12,
-        272,
-        476,
-        80,
     );
-    ui.label("Aperçu · données d’exemple", 12, 366, 300, 20);
-    let preview_rates = ui.preview(12, 392, 476, 48);
-    actions.insert(ui.button("Rétablir le bandeau par défaut", 12, 470, 256, 30), Act::ResetRates);
+    ui.space(8);
+    // La hauteur de cet aperçu suit la police choisie (`State::refresh`) : sa place est réservée.
+    let preview_rates = ui.preview(48, 70);
+    ui.space(8);
+    actions.insert(ui.button("Rétablir le bandeau par défaut", 30), Act::ResetRates);
+    ui.end();
 
     // Historique.
-    ui.page = 3;
-    let cell = ui.row(0, 40, "Historique SQLite");
+    ui.begin(4);
+    let cell = ui.row(40, "Historique SQLite");
     let store_enabled = ui.check(cell, "Conserver chaque mesure", settings.storage.enabled);
-    let cell = ui.row(1, 40, "Mesures (jours)");
+    let cell = ui.row(40, "Mesures (jours)");
     let retention = ui.number(cell, 1.0, 90.0, settings.storage.retention_days as f64, 1.0, 0);
-    let cell = ui.row(2, 40, "Totaux par heure (jours)");
+    let cell = ui.row(40, "Totaux par heure (jours)");
     let hourly_retention = ui.number(cell, 90.0, 3650.0, settings.storage.hourly_retention_days as f64, 10.0, 0);
+    ui.space(18);
     ui.hint(
         "Toutes les mesures sont conservées, à la fréquence configurée.\nLes totaux par heure, bien plus légers, servent à la fenêtre\nConsommation au-delà de la durée des mesures.\n\nLes écritures sont regroupées toutes les 30 secondes environ,\nen arrière-plan, avec un tampon borné.\n\nDonnées : horodatage, interface, débits, volumes et durée mesurée.\nLe contenu du trafic n’est pas enregistré.",
-        12,
-        150,
-        476,
-        178,
     );
-    ui.label("Base locale :", 12, 338, 476, 20);
-    let id = ui.id();
-    ui.create(w!("EDIT"), history_path, (ES_AUTOHSCROLL | ES_READONLY) as u32 | WS_TABSTOP.0, true, PAGE.0 + 12, PAGE.1 + 363, 476, 24, id);
+    ui.space(10);
+    ui.label("Base locale :", 25);
+    let (id, y) = (ui.id(), ui.band(24));
+    ui.create(w!("EDIT"), history_path, (ES_AUTOHSCROLL | ES_READONLY) as u32 | WS_TABSTOP.0, true, PAGE.0 + 12, PAGE.1 + y, 476, 24, id);
+    ui.space(13);
     // État de l'enregistrement au moment de l'ouverture.
-    ui.label(storage_status, 12, 400, 476, 100);
+    ui.label(storage_status, 80);
+    ui.end();
 
     // Cadre.
-    ui.page = 4;
-    let cell = ui.row(0, 40, "Cadre de la fenêtre");
+    ui.begin(5);
+    let cell = ui.row(40, "Cadre de la fenêtre");
     let frame_enabled = ui.check(cell, "Afficher le cadre", frame.enabled);
-    let frame_color = color_row(&mut ui, &mut actions, 1, 40, "Couleur du cadre", &frame.color_hex, frame.color(dark), Some("Auto (thème)"), FRAME);
-    let cell = ui.row(2, 40, "Épaisseur du cadre (px)");
+    let frame_color = color_row(&mut ui, &mut actions, 40, "Couleur du cadre", &frame.color_hex, frame.color(dark), Some("Auto (thème)"), FRAME);
+    let cell = ui.row(40, "Épaisseur du cadre (px)");
     let frame_width = ui.number(cell, 0.5, 8.0, frame.width_pixels, 0.5, 1);
-    let cell = ui.row(3, 40, "Style du cadre");
+    let cell = ui.row(40, "Style du cadre");
     let frame_style = ui.combo(cell, &styles, frame.style);
+    ui.space(20);
     ui.hint(
         "Le cadre entoure toute la fenêtre, même hors survol.\n« Auto (thème) » suit le thème clair ou sombre.\nL’épaisseur réserve sa place autour du graphique et des débits.",
-        12,
-        192,
-        476,
-        70,
     );
-    ui.label("Aperçu · données d’exemple", 12, 278, 300, 20);
-    let preview_frame = ui.preview(12, 307, 476, 160);
-    actions.insert(ui.button("Rétablir le cadre par défaut", 12, 482, 256, 28), Act::ResetFrame);
+    ui.space(12);
+    let preview_frame = ui.preview(160, 0);
+    ui.space(15);
+    actions.insert(ui.button("Rétablir le cadre par défaut", 28), Act::ResetFrame);
+    ui.end();
 
     // Texte Max.
-    ui.page = 5;
-    let cell = ui.row(0, 40, "Police du texte Max");
+    ui.begin(6);
+    let cell = ui.row(40, "Police du texte Max");
     let id = ui.id();
     ui.create(w!("BUTTON"), "Choisir la police…", WS_TABSTOP.0, false, cell.0, cell.1, cell.2, cell.3, id);
     actions.insert(id, Act::Font { maximum: true });
     let maximum_color =
-        color_row(&mut ui, &mut actions, 1, 40, "Couleur du texte", &graph.maximum_text.color_hex, graph.reception(), Some("Couleur du pic"), MAXIMUM);
-    let maximum_description = ui.label("", 12, 111, 476, 35);
+        color_row(&mut ui, &mut actions, 40, "Couleur du texte", &graph.maximum_text.color_hex, graph.reception(), Some("Couleur du pic"), MAXIMUM);
+    ui.space(19);
+    let maximum_description = ui.label("", 35);
+    ui.space(13);
     ui.hint(
         "Choisissez la famille, la taille et le style dans le sélecteur de police.\n« Couleur du pic » reprend la couleur de réception ou d’envoi.\nLe texte s’adapte à la police ; la ligne conserve la couleur du pic.",
-        12,
-        159,
-        476,
-        78,
     );
-    ui.label("Aperçu · données d’exemple", 12, 259, 300, 20);
-    let preview_maximum = ui.preview(12, 287, 476, 160);
-    actions.insert(ui.button("Rétablir le texte Max par défaut", 12, 466, 256, 30), Act::ResetMaximum);
+    ui.space(18);
+    let preview_maximum = ui.preview(160, 0);
+    ui.space(19);
+    actions.insert(ui.button("Rétablir le texte Max par défaut", 30), Act::ResetMaximum);
+    ui.end();
 
-    // Boutons du bas : Entrée enregistre, Échap annule.
-    ui.page = COMMON;
-    ui.create(w!("BUTTON"), "Annuler", WS_TABSTOP.0, false, 288, 639, 104, 34, IDCANCEL.0);
-    ui.create(w!("BUTTON"), "Enregistrer", BS_OWNERDRAW as u32 | WS_TABSTOP.0, false, 402, 639, 134, 34, IDOK.0);
+    // Boutons du bas, sous la page la plus haute : Entrée enregistre, Échap annule.
+    let buttons = page_bottom(ui.content) + 16;
+    ui.create(w!("BUTTON"), "Annuler", WS_TABSTOP.0, false, 288, buttons, 104, 34, IDCANCEL.0);
+    ui.create(w!("BUTTON"), "Enregistrer", BS_OWNERDRAW as u32 | WS_TABSTOP.0, false, 402, buttons, 134, 34, IDOK.0);
 
     State {
         hwnd,
@@ -1232,6 +1292,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
         fonts,
         draft: settings.clone(),
         pages: ui.pages,
+        content: ui.content,
         tabs,
         actions,
         adapter,

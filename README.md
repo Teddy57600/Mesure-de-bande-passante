@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-2.4.1-0078FF?style=flat-square" alt="Version 2.4.1" />
+<img src="https://img.shields.io/badge/version-2.5.0-0078FF?style=flat-square" alt="Version 2.5.0" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/Rust-Win32-B7410E?style=flat-square" alt="Rust, API Windows" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -74,7 +74,7 @@ Cet exécutable unique suffit : il peut être copié seul sur un autre PC. Chaqu
 
 MiniDébit ne s’ouvre qu’en un seul exemplaire. Le relancer alors qu’il fonctionne déjà réaffiche le widget existant, même s’il était masqué dans la zone de notification.
 
-Le widget s’affiche directement au démarrage lorsque **Général → Au lancement → Afficher le widget** est coché, comme dans la configuration par défaut. Décocher cette option permet un lancement masqué si souhaité. L’exécutable et la zone de notification utilisent la même icône MiniDébit, intégrée en neuf tailles de 16 à 256 px ; aucun fichier image externe n’est nécessaire pour lancer le programme. Le dessin est régénérable avec `tools\create-icon.ps1`.
+Le widget s’affiche directement au démarrage lorsque **Affichage → Au lancement → Afficher le widget** est coché, comme dans la configuration par défaut. Décocher cette option permet un lancement masqué si souhaité. L’exécutable et la zone de notification utilisent la même icône MiniDébit, intégrée en neuf tailles de 16 à 256 px ; aucun fichier image externe n’est nécessaire pour lancer le programme. Le dessin est régénérable avec `tools\create-icon.ps1`.
 
 L’application est écrite en **Rust**, directement sur l’API Windows. L’exécutable est autonome, d’environ 0,8 Mo : il ne demande ni runtime .NET ni redistribuable Visual C++ sur un PC Windows 10/11 64 bits (x64). La chaîne Rust est nécessaire uniquement pour compiler. Aucun droit administrateur n’est demandé par MiniDébit. Le numéro de version figure dans le titre de la fenêtre des paramètres et dans les propriétés de l’exécutable.
 
@@ -83,9 +83,9 @@ L’application est écrite en **Rust**, directement sur l’API Windows. L’ex
 ## 🖱️ Utilisation
 
 - **Glisser la fenêtre** pour la déplacer ; tirer son coin inférieur droit pour la redimensionner.
-- Pendant le déplacement, le widget **accroche aux quatre bords** à environ 8 px (adaptés à la mise à l’échelle Windows). Éloigner la souris du bord le détache, même en déplaçant lentement la souris. Le point de prise initial reste la référence pendant tout le déplacement. Le widget reste dans la zone utilisable du moniteur sous le pointeur, au-dessus d’une barre des tâches en bas ou à côté d’une barre latérale. Déplacer le pointeur sur un autre écran pour y faire passer le widget. **Général → Déplacement → Accrocher aux bords de l’écran**, activé par défaut, permet de désactiver ce comportement. La position est mémorisée à la fin du déplacement.
+- Pendant le déplacement, le widget **accroche aux quatre bords** à environ 8 px (adaptés à la mise à l’échelle Windows). Éloigner la souris du bord le détache, même en déplaçant lentement la souris. Le point de prise initial reste la référence pendant tout le déplacement. Le widget reste dans la zone utilisable du moniteur sous le pointeur, au-dessus d’une barre des tâches en bas ou à côté d’une barre latérale. Déplacer le pointeur sur un autre écran pour y faire passer le widget. **Affichage → Déplacement → Accrocher aux bords de l’écran**, activé par défaut, permet de désactiver ce comportement. La position est mémorisée à la fin du déplacement.
 - Le **bandeau supérieur** (titre, carte réseau et boutons) apparaît uniquement lorsque la souris survole le widget. Hors survol, le graphique récupère cet espace ; les débits restent visibles en bas.
-- **Clic droit → Affichage réduit (débits seuls)** (version 2.4.0), ou la case **Général → Affichage réduit** des paramètres (version 2.4.1) : le graphique et le bandeau supérieur disparaissent, le widget ne garde que les débits de réception et d’envoi. Le bord bas ne bouge pas ; la même commande, cochée, ou la case décochée, rend le graphique à sa taille d’avant. Dans ce mode, le widget se déplace toujours en le faisant glisser, son coin inférieur droit ne règle plus que la largeur, et les paramètres s’ouvrent par double-clic ou clic droit. Le choix est mémorisé d’un lancement à l’autre ; les mesures, l’historique et la consommation continuent comme avant.
+- **Clic droit → Affichage réduit (débits seuls)** (version 2.4.0), ou la case **Affichage → Affichage réduit** des paramètres (version 2.4.1) : le graphique et le bandeau supérieur disparaissent, le widget ne garde que les débits de réception et d’envoi. Le bord bas ne bouge pas ; la même commande, cochée, ou la case décochée, rend le graphique à sa taille d’avant. Dans ce mode, le widget se déplace toujours en le faisant glisser, son coin inférieur droit ne règle plus que la largeur, et les paramètres s’ouvrent par double-clic ou clic droit. Le choix est mémorisé d’un lancement à l’autre ; les mesures, l’historique et la consommation continuent comme avant.
 - **Roue dentée**, **double-clic** ou **clic droit → Paramètres** : configurer le widget.
 - Si le widget est visible, les paramètres s’ouvrent à côté, avec un espace de 12 px adapté à l’échelle Windows. Le placement cherche une place libre à droite, à gauche, au-dessus ou au-dessous, puis sur les autres écrans, en respectant la barre des tâches. Si les dimensions des écrans ne permettent aucune disposition sans recouvrement, il minimise la surface recouverte.
 - **−** ou **Échap** : masquer le widget dans la zone de notification près de l’horloge. Son icône peut se trouver dans le menu des icônes masquées de Windows.
@@ -114,7 +114,8 @@ Si la carte est hors ligne, sans IPv4 ou sans accès à ce service, le nom reste
 
 | Onglet | Ce que vous pouvez régler |
 |---|---|
-| **Général** | Carte réseau, actualisation, période, unités, thème, opacité, comportement de la fenêtre et lancement avec Windows. |
+| **Général** | Carte réseau, actualisation, période, unités, échelle et IPv4 publique. |
+| **Affichage** | Thème, opacité, premier plan, plein écran, affichage réduit, lancement avec Windows et accrochage aux bords. |
 | **Graphique** | Couleurs, traits, remplissage, grille, marges et repères Max / Moyenne. |
 | **Débits** | Police, couleurs, bandeau compact et lissage adaptatif. |
 | **Historique** | Enregistrement SQLite, durées de conservation des mesures et des totaux par heure. |
@@ -126,7 +127,11 @@ Si la carte est hors ligne, sans IPv4 ou sans accès à ce service, le nom reste
 
 ![Paramètres](docs/settings.png)
 
-L’onglet **Général** regroupe les paramètres de mesure et du widget. L’onglet **Graphique** permet de personnaliser les couleurs de réception, d’envoi, du fond et de la grille, l’épaisseur des courbes (0,5 à 6 px), leur style (continu, pointillé ou tirets), la présence et le style de la grille, ainsi que le remplissage et son opacité (0 à 100 %). « Auto (thème) » fait suivre au fond et à la grille le thème clair ou sombre.
+L’onglet **Général** regroupe les paramètres de mesure. Depuis la version 2.5.0, l’onglet **Affichage** réunit ce qui concerne la fenêtre du widget et son lancement, auparavant dans l’onglet Général :
+
+![Paramètres d’affichage](docs/settings-display.png)
+
+La hauteur de la fenêtre des paramètres suit désormais l’onglet le plus long. L’onglet **Graphique** permet de personnaliser les couleurs de réception, d’envoi, du fond et de la grille, l’épaisseur des courbes (0,5 à 6 px), leur style (continu, pointillé ou tirets), la présence et le style de la grille, ainsi que le remplissage et son opacité (0 à 100 %). « Auto (thème) » fait suivre au fond et à la grille le thème clair ou sombre.
 
 ![Apparence du graphique](docs/settings-graph.png)
 
@@ -172,9 +177,9 @@ Dans **Débits → Bandeau compact**, cocher **Réduire les marges verticales** 
 
 Le mode automatique favorise une carte Ethernet/Wi-Fi active avec une passerelle. Pour choisir exactement le lien à surveiller, sélectionner sa carte explicitement. Le cumul peut compter deux fois un trafic traversant une carte VPN et sa carte physique ; il faut donc privilégier une seule carte pour cette utilisation. Une sélection explicite indisponible affiche zéro jusqu’à sa reconnexion ; elle ne bascule pas sur une autre carte.
 
-**Apparence → Suivre Windows** (version 2.1.0) applique au widget et à la fenêtre Consommation le mode clair ou sombre choisi dans **Paramètres Windows → Personnalisation → Couleurs**, et bascule dès que Windows change de mode. Les couleurs réglées sur « Auto (thème) » suivent aussi. À la première ouverture de la version 2.1.0, des réglages enregistrés par une version antérieure passent sur « Suivre Windows » ; choisir Sombre ou Clair reste possible ensuite. La fenêtre des paramètres reste claire.
+**Affichage → Apparence du widget → Suivre Windows** (version 2.1.0) applique au widget et à la fenêtre Consommation le mode clair ou sombre choisi dans **Paramètres Windows → Personnalisation → Couleurs**, et bascule dès que Windows change de mode. Les couleurs réglées sur « Auto (thème) » suivent aussi. À la première ouverture de la version 2.1.0, des réglages enregistrés par une version antérieure passent sur « Suivre Windows » ; choisir Sombre ou Clair reste possible ensuite. La fenêtre des paramètres reste claire.
 
-**Affichage → Masquer en plein écran** (version 2.1.0) cache le widget tant qu’une autre application recouvre entièrement l’écran où il se trouve — jeu, vidéo ou présentation en plein écran — puis le réaffiche, sans prendre le premier plan. Une fenêtre simplement agrandie et le bureau ne comptent pas ; un plein écran sur un autre écran non plus. Les mesures, l’historique et l’icône près de l’horloge continuent pendant ce temps. Un widget masqué à la main (− ou Échap) n’est pas réaffiché à la fin du plein écran.
+**Affichage → Fenêtre → Masquer en plein écran** (version 2.1.0) cache le widget tant qu’une autre application recouvre entièrement l’écran où il se trouve — jeu, vidéo ou présentation en plein écran — puis le réaffiche, sans prendre le premier plan. Une fenêtre simplement agrandie et le bureau ne comptent pas ; un plein écran sur un autre écran non plus. Les mesures, l’historique et l’icône près de l’horloge continuent pendant ce temps. Un widget masqué à la main (− ou Échap) n’est pas réaffiché à la fin du plein écran.
 
 Les unités sont décimales : **1 Ko = 1 000 octets ; 1 Mo/s = 8 Mbit/s**. Un plafond fixe peut couper visuellement les pics du graphique ; les valeurs numériques continuent d’afficher le débit mesuré.
 
@@ -218,7 +223,7 @@ La fermeture normale écrit le dernier lot, avec une attente maximale de deux se
 
 La purge des anciennes mesures intervient lors d’une écriture, chaque jour et après un changement de durée ; celle des totaux par heure se fait au même moment, selon leur propre durée. L’espace libéré est rendu au système : le fichier rétrécit après une purge, par exemple quand la durée de conservation est réduite. À 1 000 ms, une journée représente environ 86 400 lignes, soit environ 4 Mo ; à 250 ms, environ 345 600 lignes. Désactiver l’historique arrête les nouvelles mesures sans supprimer la base existante. Pour sauvegarder la base, quitter MiniDébit puis copier `traffic.sqlite`.
 
-Pour lancer MiniDébit à l’ouverture de session Windows, cocher **Général → Démarrage → Lancer MiniDébit avec Windows**, puis enregistrer. Conserver **Afficher le widget** coché pour le voir immédiatement ; décocher pour un lancement discret. La case inscrit l’exécutable dans les programmes de démarrage de l’utilisateur courant (clé `Run` du registre), sans droit administrateur ; la décocher retire l’inscription. Rien n’est inscrit tant que la case n’est pas cochée. Elle reflète l’état réel : elle apparaît décochée si l’exécutable a été déplacé depuis, ou si MiniDébit a été désactivé dans **Paramètres Windows → Applications → Démarrage** ; la recocher corrige les deux cas.
+Pour lancer MiniDébit à l’ouverture de session Windows, cocher **Affichage → Démarrage → Lancer MiniDébit avec Windows**, puis enregistrer. Conserver **Afficher le widget** coché pour le voir immédiatement ; décocher pour un lancement discret. La case inscrit l’exécutable dans les programmes de démarrage de l’utilisateur courant (clé `Run` du registre), sans droit administrateur ; la décocher retire l’inscription. Rien n’est inscrit tant que la case n’est pas cochée. Elle reflète l’état réel : elle apparaît décochée si l’exécutable a été déplacé depuis, ou si MiniDébit a été désactivé dans **Paramètres Windows → Applications → Démarrage** ; la recocher corrige les deux cas.
 
 <a id="consommation"></a>
 
@@ -274,6 +279,7 @@ New-Item -ItemType Directory -Path artifacts -Force | Out-Null
 Le diagnostic ferme l’application après 32 secondes. Il mesure la mémoire et le temps CPU pendant environ 30 secondes après une phase de démarrage de 2 secondes. Le pourcentage CPU est exprimé par rapport à **un cœur**, pas à l’ensemble du processeur. Ces mesures varient selon l’ordinateur, le DPI, l’intervalle, la taille du graphique et le trafic.
 
 Une capture de la fenêtre des paramètres peut être produite avec `--capture-settings chemin.png`.
+L’onglet Affichage peut être capturé avec `--capture-display-settings chemin.png`.
 L’onglet Graphique peut être capturé avec `--capture-graph-settings chemin.png`.
 L’onglet Débits peut être capturé avec `--capture-rate-settings chemin.png`.
 L’onglet Historique peut être capturé avec `--capture-history-settings chemin.png`.

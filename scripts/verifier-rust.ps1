@@ -6,7 +6,7 @@
 #   widget-apres-parametres.png   widget après l'enregistrement fait par le contrôle interne
 #   widget-demo*.png        captures sur données de démonstration, sans et avec le bandeau du survol
 #   reglages-reduit.json, widget-reduit*.png   affichage réduit (bandeau des débits seul), sans et avec survol
-#   parametres-*.png        les six onglets de la fenêtre des paramètres (réglages par défaut)
+#   parametres-*.png        les sept onglets de la fenêtre des paramètres (réglages par défaut)
 #   consommation-*.png     fenêtre Consommation sur données de démonstration : 24 h, 7 j, 30 j, 90 j, 12 mois, thème sombre
 #   consommation-format*.png, consommation-copie.png   la même fenêtre lisant une base jetable, ou la copie
 #                           de la base réelle ; le fichier .txt voisin donne le nombre de mesures lues
@@ -59,7 +59,7 @@ if ($failed.Count -gt 0) { throw "Contrôle interne en échec : $($failed -join 
 
 # Fenêtre des paramètres, seule : une capture par onglet.
 $tabs = [ordered]@{
-    '--capture-settings' = 'general'; '--capture-graph-settings' = 'graphique'; '--capture-rate-settings' = 'debits'
+    '--capture-settings' = 'general'; '--capture-display-settings' = 'affichage'; '--capture-graph-settings' = 'graphique'; '--capture-rate-settings' = 'debits'
     '--capture-history-settings' = 'historique'; '--capture-frame-settings' = 'cadre'; '--capture-max-settings' = 'texte-max'
 }
 function Test-Capture([string]$Path) {
