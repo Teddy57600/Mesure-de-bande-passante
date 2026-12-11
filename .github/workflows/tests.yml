@@ -1,0 +1,33 @@
+# Compile MiniDébit et lance ses tests à chaque envoi sur master et à chaque demande de fusion.
+name: Tests
+
+on:
+  push:
+    branches: [master]
+    paths: ['rust/**', '.github/workflows/tests.yml']
+  pull_request:
+    paths: ['rust/**', '.github/workflows/tests.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - name: Chaîne Rust stable
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Tests
+        run: cargo test --locked
+      - name: Compilation Release
+        run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MiniDebit
+          path: rust/target/release/MiniDebit.exe
+          if-no-files-found: error

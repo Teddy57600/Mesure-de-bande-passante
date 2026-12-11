@@ -1,0 +1,41 @@
+# Publie une release GitHub quand une étiquette « v<version> » est poussée : tests, compilation,
+# puis l'exécutable unique et son empreinte SHA-256. L'étiquette doit correspondre à la version
+# de rust/Cargo.toml.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Chaîne Rust stable
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Version de l'étiquette et de Cargo.toml
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path rust/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Étiquette $env:GITHUB_REF_NAME, mais Cargo.toml indique $version." }
+      - name: Tests
+        working-directory: rust
+        run: cargo test --locked
+      - name: Compilation Release
+        working-directory: rust
+        run: cargo build --release --locked
+      - name: Empreinte SHA-256
+        shell: pwsh
+        run: |
+          Copy-Item rust/target/release/MiniDebit.exe MiniDebit.exe
+          $hash = (Get-FileHash MiniDebit.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  MiniDebit.exe" | Set-Content MiniDebit.exe.sha256 -Encoding ascii
+      - name: Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME MiniDebit.exe MiniDebit.exe.sha256 --title "MiniDébit $($env:GITHUB_REF_NAME.TrimStart('v'))" --generate-notes --verify-tag

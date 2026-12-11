@@ -10,6 +10,8 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/Rust-Win32-B7410E?style=flat-square" alt="Rust, API Windows" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
+<img src="https://img.shields.io/badge/licence-MIT-2E8B57?style=flat-square" alt="Licence MIT" />
+<a href="https://github.com/Teddy57600/Mesure-de-bande-passante/actions/workflows/tests.yml"><img src="https://github.com/Teddy57600/Mesure-de-bande-passante/actions/workflows/tests.yml/badge.svg" alt="Tests" /></a>
 </p>
 
 <p><a href="#demarrage">Démarrer</a> · <a href="#utilisation">Utiliser</a> · <a href="#reglages">Personnaliser</a> · <a href="#historique">Historique</a> · <a href="#consommation">Consommation</a> · <a href="#developpement">Compiler</a> · <a href="#rust">Version 2</a></p>
@@ -28,6 +30,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 - [Consommation](#consommation)
 - [Compiler et vérifier](#developpement)
 - [Version 2 : réécriture en Rust](#rust)
+- [Licence](#licence)
 
 <a id="fonctionnalites"></a>
 
@@ -59,11 +62,11 @@ Au survol :
 
 ## 🚀 Démarrage rapide
 
-1. Ouvrir **Lancer.cmd** depuis le projet, ou **MiniDebit.exe** depuis le dossier `dist`.
+1. Télécharger **MiniDebit.exe** depuis la [dernière release](https://github.com/Teddy57600/Mesure-de-bande-passante/releases/latest) et l’ouvrir ; ou, après compilation, ouvrir **Lancer.cmd** depuis le projet ou **MiniDebit.exe** depuis le dossier `dist`.
 2. Le widget apparaît directement ; choisir la carte réseau dans les paramètres si nécessaire.
 3. Faire un clic droit ou un double-clic sur le widget pour le personnaliser.
 
-Double-cliquer sur **Lancer.cmd**, ou sur **dist\MiniDebit.exe**. Cet exécutable unique suffit : il peut être copié seul sur un autre PC.
+Cet exécutable unique suffit : il peut être copié seul sur un autre PC. Chaque release est compilée par GitHub à partir du code étiqueté et accompagnée de l’empreinte SHA-256 du fichier (`MiniDebit.exe.sha256`). L’exécutable n’est pas signé : Windows peut afficher un avertissement au premier lancement d’un fichier téléchargé.
 
 MiniDébit ne s’ouvre qu’en un seul exemplaire. Le relancer alors qu’il fonctionne déjà réaffiche le widget existant, même s’il était masqué dans la zone de notification.
 
@@ -294,3 +297,9 @@ Ce qui diffère de la version 1.2.8 :
 Avant le remplacement, il a été vérifié, sur des bases d’essai et sur une copie de la base réelle, que la version 1.2.8 relit et complète une base écrite par la version 2, et inversement, sans perte ni modification des mesures déjà présentes. Les versions 2.0.0-alpha.3 à alpha.5 ont été essayées en réel à côté de la version 1.2.8 sans défaut constaté.
 
 Restent à confirmer à l’usage : l’enregistrement sur plusieurs jours avec sa purge quotidienne, la case « Lancer MiniDébit avec Windows » suivie d’un vrai démarrage de Windows, la conversion d’une vraie base à l’ancien format (essayée seulement sur une base d’essai) et les écrans réglés à plus de 100 %.
+
+<a id="licence"></a>
+
+## 📄 Licence
+
+MiniDébit est distribué sous licence [MIT](LICENSE).
