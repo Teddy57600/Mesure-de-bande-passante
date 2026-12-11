@@ -300,7 +300,7 @@ Ce qui diffère de la version 1.2.8 :
 
 - **IPv4 publique** : la version 1.2.8 liait sa requête à la carte mesurée ; la version 2 ne demande l’adresse que si la carte mesurée porte la route par défaut de Windows, et n’affiche rien sinon.
 - **Fenêtres** : les angles du widget et de la fenêtre Consommation sont lissés. La fenêtre des paramètres ne bloque pas le widget pendant qu’elle est ouverte, et garde l’échelle de l’écran où elle s’ouvre.
-- **Paramètres** : les champs numériques n’affichent pas de séparateur de milliers ; dans l’onglet Historique, le champ de durée reste actif quand l’enregistrement est décoché, et l’état affiché est celui de l’ouverture de la fenêtre.
+- **Paramètres** : les champs numériques n’affichent pas de séparateur de milliers ; dans l’onglet Historique, l’état de l’enregistrement affiché est celui de l’ouverture de la fenêtre.
 - **Reprise du graphique** : une lecture de l’historique encore en cours est abandonnée après « Remettre les compteurs à zéro ».
 - **Export CSV du graphique** : horodatage à la milliseconde.
 - **Dépendance** : SQLite et le composant HTTP sont ceux de Windows 10 / 11 ; l’exécutable ne démarre pas sur un Windows plus ancien.
