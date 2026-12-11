@@ -286,8 +286,13 @@ pub struct Settings {
     pub interval_ms: i32,
     pub history_seconds: i32,
     pub bits: bool,
+    /// Thème affiché ; quand `follow_system_theme` est vrai, c'est le dernier thème lu dans Windows.
     pub dark: bool,
+    /// Le thème suit le mode clair ou sombre de Windows.
+    pub follow_system_theme: bool,
     pub always_on_top: bool,
+    /// Le widget se cache tant qu'une application occupe tout son écran.
+    pub hide_in_fullscreen: bool,
     pub start_hidden: bool,
     pub snap_to_edges: bool,
     pub show_public_ipv4: bool,
@@ -316,7 +321,9 @@ impl Default for Settings {
             history_seconds: 300,
             bits: false,
             dark: false,
+            follow_system_theme: false,
             always_on_top: true,
+            hide_in_fullscreen: false,
             start_hidden: false,
             snap_to_edges: true,
             show_public_ipv4: true,
@@ -340,7 +347,11 @@ impl Settings {
         if self.configuration_version < 1 && self.history_seconds == 60 {
             self.history_seconds = 300;
         }
-        self.configuration_version = 1;
+        // Réglages d'avant la version 2.1.0 : le thème suit désormais Windows, sauf nouveau choix.
+        if self.configuration_version < 2 {
+            self.follow_system_theme = true;
+        }
+        self.configuration_version = 2;
         if self.adapter_id.trim().is_empty() {
             self.adapter_id = "auto".into();
         }
@@ -508,6 +519,19 @@ mod tests {
         assert_eq!(upgraded.history_seconds, 300);
         let kept = Settings::parse(r#"{"ConfigurationVersion":1,"HistorySeconds":60}"#).unwrap();
         assert_eq!(kept.history_seconds, 60);
+    }
+
+    #[test]
+    fn theme_suivant_windows_et_plein_ecran() {
+        // Réglages d'une version antérieure : le thème suit Windows, le thème enregistré reste en repli.
+        let old = Settings::parse(r#"{"ConfigurationVersion":1,"Dark":true}"#).unwrap();
+        assert!(old.follow_system_theme && old.dark && !old.hide_in_fullscreen);
+        assert_eq!(old.configuration_version, 2);
+        // Un choix fait depuis est respecté.
+        let chosen = Settings::parse(r#"{"ConfigurationVersion":2,"Dark":true,"FollowSystemTheme":false,"HideInFullscreen":true}"#).unwrap();
+        assert!(!chosen.follow_system_theme && chosen.dark && chosen.hide_in_fullscreen);
+        let shipped = Settings::create_defaults();
+        assert!(shipped.follow_system_theme && !shipped.dark && !shipped.hide_in_fullscreen);
     }
 
     #[test]

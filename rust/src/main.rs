@@ -15,6 +15,7 @@ mod settings_window;
 mod smoother;
 mod startup;
 mod surface;
+mod theme;
 mod units;
 mod usage;
 mod usage_window;
@@ -114,7 +115,10 @@ fn run() -> i32 {
         // Le journal n'existe qu'en usage normal, dans le dossier des données (réelles ou d'essai).
         log::start(folder.join("minidebit.log"));
         log::write(&format!("Démarrage de MiniDébit {}", widget::VERSION));
-        let (settings, warning) = Settings::load_or_recover(&path);
+        let (mut settings, warning) = Settings::load_or_recover(&path);
+        // Seul l'usage normal lit le thème de Windows : diagnostics et captures n'en dépendent pas.
+        theme::follow_windows();
+        settings.dark = theme::effective(settings.follow_system_theme, settings.dark);
         if let Some(warning) = warning {
             log::write(&warning);
             let (text, title) = (gdip::wide(&warning), gdip::wide("MiniDébit"));

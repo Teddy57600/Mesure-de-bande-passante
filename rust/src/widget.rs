@@ -85,6 +85,9 @@ enum Action {
     None,
     Hide,
     Show,
+    /// Masquage et retour décidés par le widget (plein écran), sans prendre le premier plan.
+    AutoHide,
+    AutoShow,
     Close,
     Settings,
     Usage,
@@ -117,6 +120,8 @@ struct App {
     startup: Option<crate::startup::Registration>,
     /// Un échec d'enregistrement en cours a déjà été signalé à l'utilisateur.
     storage_alerted: bool,
+    /// Le widget s'est caché de lui-même parce qu'une application est en plein écran.
+    hidden_for_fullscreen: bool,
     /// Seule la dernière lecture demandée est fusionnée.
     restore_ticket: usize,
     restored_samples: usize,
@@ -565,6 +570,7 @@ impl App {
         let measurement_changed = new.adapter_id != self.settings.adapter_id;
         let longer = new.history_seconds > self.settings.history_seconds;
         (new.x, new.y, new.width, new.height) = (self.settings.x, self.settings.y, self.settings.width, self.settings.height);
+        new.dark = crate::theme::effective(new.follow_system_theme, new.dark);
         new.normalize();
         self.settings = new;
         self.fonts = Fonts::new(&self.settings);
@@ -588,6 +594,39 @@ impl App {
             self.restore_history();
         }
         (self.settings.always_on_top, self.settings.interval_ms as u32)
+    }
+
+    /// Windows a changé un réglage : si le thème suit Windows et qu'il vient de changer, le
+    /// widget se redessine ; les réglages renvoyés sont alors à donner à la fenêtre Consommation.
+    fn system_theme_changed(&mut self) -> Option<Settings> {
+        let dark = crate::theme::effective(self.settings.follow_system_theme, self.settings.dark);
+        if dark == self.settings.dark {
+            return None;
+        }
+        self.settings.dark = dark;
+        if self.visible() {
+            self.render();
+        }
+        Some(self.settings.clone())
+    }
+
+    /// Masquage en plein écran, si le réglage est coché : le widget se cache tant qu'une autre
+    /// application occupe tout son écran, puis revient. Un widget masqué par l'utilisateur
+    /// lui-même n'est jamais réaffiché ainsi.
+    fn fullscreen_action(&mut self) -> Action {
+        if !self.settings.hide_in_fullscreen || self.options.enabled {
+            return if std::mem::take(&mut self.hidden_for_fullscreen) { Action::AutoShow } else { Action::None };
+        }
+        let fullscreen = crate::screen::fullscreen_over(self.hwnd);
+        if fullscreen && !self.hidden_for_fullscreen && self.visible() {
+            self.hidden_for_fullscreen = true;
+            Action::AutoHide
+        } else if !fullscreen && self.hidden_for_fullscreen {
+            self.hidden_for_fullscreen = false;
+            Action::AutoShow
+        } else {
+            Action::None
+        }
     }
 
     fn visibility_changed(&mut self) {
@@ -849,9 +888,26 @@ fn perform(hwnd: HWND, action: Action) {
         Action::None => {}
         Action::Hide => unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
+            with_app(|app| {
+                // Masqué par l'utilisateur : la fin d'un plein écran ne le réaffichera pas.
+                app.hidden_for_fullscreen = false;
+                app.visibility_changed();
+            });
+        },
+        Action::AutoHide => unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
             with_app(App::visibility_changed);
         },
+        Action::AutoShow => unsafe {
+            with_app(App::render);
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            with_app(|app| {
+                app.visibility_changed();
+                app.render();
+            });
+        },
         Action::Show => unsafe {
+            with_app(|app| app.hidden_for_fullscreen = false);
             // L'image n'est pas tenue à jour pendant que le widget est masqué.
             with_app(App::render);
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -1268,7 +1324,11 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
         WM_TIMER => {
             match wparam.0 {
                 TIMER_MEASURE => {
-                    with_app(App::tick);
+                    let action = with_app(|app| {
+                        app.tick();
+                        app.fullscreen_action()
+                    });
+                    perform(hwnd, action.unwrap_or(Action::None));
                 }
                 TIMER_WARMUP => unsafe {
                     let _ = KillTimer(Some(hwnd), TIMER_WARMUP);
@@ -1374,6 +1434,13 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
                 _ => {}
             }
             return LRESULT(0);
+        }
+        WM_SETTINGCHANGE => {
+            // Passage de Windows en clair ou en sombre, quand le thème le suit.
+            if let Some(Some(settings)) = with_app(App::system_theme_changed) {
+                usage_window::apply_settings(&settings);
+            }
+            None
         }
         WM_OTHER_INSTANCE => Some(Action::Show),
         WM_HISTORY_READ => {
@@ -1518,6 +1585,7 @@ pub fn run(options: Options) -> i32 {
             history_path,
             startup,
             storage_alerted: false,
+            hidden_for_fullscreen: false,
             restore_ticket: 0,
             restored_samples: 0,
             restored: channel(),

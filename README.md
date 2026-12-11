@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-2.0.3-0078FF?style=flat-square" alt="Version 2.0.3" />
+<img src="https://img.shields.io/badge/version-2.1.0-0078FF?style=flat-square" alt="Version 2.1.0" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/Rust-Win32-B7410E?style=flat-square" alt="Rust, API Windows" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -91,7 +91,7 @@ L’application est écrite en **Rust**, directement sur l’API Windows. L’ex
 
 La position, les dimensions et les paramètres sont mémorisés dans `%LOCALAPPDATA%\MiniDebit\settings.json`. Fermer l’application puis supprimer ce fichier, ainsi que `settings.json.bak`, pour retrouver les valeurs par défaut. Depuis la version 2.0.1, chaque enregistrement garde le fichier précédent dans `settings.json.bak`. Si `settings.json` est illisible au lancement, MiniDébit le met de côté sous le nom `settings.illisible-….json`, reprend cette copie de secours (ou, à défaut, les valeurs par défaut) et le signale par un message.
 
-Les nouvelles installations utilisent le profil intégré `rust/assets/default-settings.json`, repris des réglages du widget : format 322 × 174, thème clair, opacité 90 %, bandeau compact, police des débits 16 px, texte Max 11 px, période 3 minutes et mesures toutes les secondes. La carte est choisie automatiquement et la position est calculée pour le nouvel écran. Les réglages déjà enregistrés restent prioritaires. Le profil est inclus dans le programme, sans fichier supplémentaire à installer.
+Les nouvelles installations utilisent le profil intégré `rust/assets/default-settings.json`, repris des réglages du widget : format 322 × 174, thème suivant Windows, opacité 90 %, bandeau compact, police des débits 16 px, texte Max 11 px, période 3 minutes et mesures toutes les secondes. La carte est choisie automatiquement et la position est calculée pour le nouvel écran. Les réglages déjà enregistrés restent prioritaires. Le profil est inclus dans le programme, sans fichier supplémentaire à installer.
 
 **Débits → Lissage des valeurs** propose Désactivé, Léger (par défaut), Modéré et Fort. Il stabilise uniquement les deux débits sous la courbe. Les mesures, SQLite, le graphique, Max, Moyenne et les informations de débit de la zone de notification restent réels. Sous **1 Mo/s (1 000 000 octets/s)**, les constantes de temps sont de 5, 8 et 12 secondes ; au-dessus, elles passent à 0,35, 0,5 et 0,75 seconde pour réagir rapidement. Réception et envoi sont traités séparément. Le retour depuis un débit élevé est également rapide. Le filtre suit la durée réellement écoulée, indépendamment de la fréquence des mesures et du choix octets/bits. Les petits débits ne sont plus accélérés par les variations relatives de plus de 50 %. Une interface indisponible remet les valeurs à zéro au prochain relevé ; la première mesure, un changement de carte et une remise à zéro repartent sans ancienne valeur résiduelle.
 
@@ -153,15 +153,20 @@ Dans **Débits → Bandeau compact**, cocher **Réduire les marges verticales** 
 | Actualisation | 250 à 5 000 ms ; 1 000 ms par défaut |
 | Période affichée | 0,25 à 60 minutes (15 secondes à 1 heure) ; 3 minutes dans le profil livré |
 | Unités | Octets/s (Ko/s, Mo/s) ou bits/s (Mbit/s, Gbit/s) |
-| Apparence | Sombre ou claire |
+| Apparence | Sombre, claire ou suivre Windows ; suivre Windows par défaut |
 | Opacité | 35 à 100 % ; 90 % dans le profil livré |
 | Lissage des valeurs | Désactivé, Léger, Modéré ou Fort ; Léger par défaut |
 | Échelle verticale | Automatique, ou plafond fixe en Mbit/s |
 | Premier plan | Activé ou désactivé |
+| Plein écran | Masquer le widget pendant qu’une application est en plein écran ; décoché par défaut |
 | Au lancement | Widget visible ou uniquement icône près de l’horloge |
 | Démarrage | Lancer MiniDébit avec Windows ; décoché par défaut |
 
 Le mode automatique favorise une carte Ethernet/Wi-Fi active avec une passerelle. Pour choisir exactement le lien à surveiller, sélectionner sa carte explicitement. Le cumul peut compter deux fois un trafic traversant une carte VPN et sa carte physique ; il faut donc privilégier une seule carte pour cette utilisation. Une sélection explicite indisponible affiche zéro jusqu’à sa reconnexion ; elle ne bascule pas sur une autre carte.
+
+**Apparence → Suivre Windows** (version 2.1.0) applique au widget et à la fenêtre Consommation le mode clair ou sombre choisi dans **Paramètres Windows → Personnalisation → Couleurs**, et bascule dès que Windows change de mode. Les couleurs réglées sur « Auto (thème) » suivent aussi. À la première ouverture de la version 2.1.0, des réglages enregistrés par une version antérieure passent sur « Suivre Windows » ; choisir Sombre ou Clair reste possible ensuite. La fenêtre des paramètres reste claire.
+
+**Affichage → Masquer en plein écran** (version 2.1.0) cache le widget tant qu’une autre application recouvre entièrement l’écran où il se trouve — jeu, vidéo ou présentation en plein écran — puis le réaffiche, sans prendre le premier plan. Une fenêtre simplement agrandie et le bureau ne comptent pas ; un plein écran sur un autre écran non plus. Les mesures, l’historique et l’icône près de l’horloge continuent pendant ce temps. Un widget masqué à la main (− ou Échap) n’est pas réaffiché à la fin du plein écran.
 
 Les unités sont décimales : **1 Ko = 1 000 octets ; 1 Mo/s = 8 Mbit/s**. Un plafond fixe peut couper visuellement les pics du graphique ; les valeurs numériques continuent d’afficher le débit mesuré.
 

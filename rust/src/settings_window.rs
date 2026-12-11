@@ -367,6 +367,7 @@ struct State {
     opacity: Number,
     fixed_scale: Number,
     on_top: HWND,
+    hide_in_fullscreen: HWND,
     show_at_startup: HWND,
     start_with_windows: HWND,
     show_public_ipv4: HWND,
@@ -442,7 +443,11 @@ impl State {
         draft.interval_ms = self.interval.value().round() as i32;
         draft.history_seconds = (self.history.value() * 60.0).round() as i32;
         draft.bits = combo_index(self.units) == 1;
-        draft.dark = combo_index(self.theme) == 0;
+        // 0 sombre, 1 clair, 2 suivre Windows : les aperçus montrent alors le thème de Windows.
+        let theme = combo_index(self.theme);
+        draft.follow_system_theme = theme == 2;
+        draft.dark = if theme == 2 { crate::theme::effective(true, draft.dark) } else { theme == 0 };
+        draft.hide_in_fullscreen = checked(self.hide_in_fullscreen);
         draft.opacity_percent = self.opacity.value().round() as i32;
         draft.fixed_scale_mbps = self.fixed_scale.value();
         draft.always_on_top = checked(self.on_top);
@@ -1068,13 +1073,14 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
     let cell = ui.row(3, 32, "Unités du débit");
     let units_combo = ui.combo(cell, &["Octets/s : Ko/s, Mo/s", "Bits/s : Mbit/s, Gbit/s"], settings.bits as i32);
     let cell = ui.row(4, 32, "Apparence du widget");
-    let theme = ui.combo(cell, &["Sombre", "Clair"], if dark { 0 } else { 1 });
+    let theme = ui.combo(cell, &["Sombre", "Clair", "Suivre Windows"], if settings.follow_system_theme { 2 } else if dark { 0 } else { 1 });
     let cell = ui.row(5, 32, "Opacité du widget (%)");
     let opacity = ui.number(cell, 35.0, 100.0, settings.opacity_percent as f64, 5.0, 0);
     let cell = ui.row(6, 32, "Échelle (Mbit/s, 0 = auto)");
     let fixed_scale = ui.number(cell, 0.0, 100_000.0, settings.fixed_scale_mbps, 1.0, 2);
     let cell = ui.row(7, 32, "Affichage");
-    let on_top = ui.check(cell, "Garder au premier plan", settings.always_on_top);
+    let on_top = ui.check((cell.0, cell.1, 108, cell.3), "Premier plan", settings.always_on_top);
+    let hide_in_fullscreen = ui.check((cell.0 + 112, cell.1, cell.2 - 112, cell.3), "Masquer en plein écran", settings.hide_in_fullscreen);
     let cell = ui.row(8, 32, "Au lancement");
     let show_at_startup = ui.check(cell, "Afficher le widget", !settings.start_hidden);
     let cell = ui.row(9, 32, "Démarrage");
@@ -1227,6 +1233,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
         opacity,
         fixed_scale,
         on_top,
+        hide_in_fullscreen,
         show_at_startup,
         start_with_windows,
         show_public_ipv4,
