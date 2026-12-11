@@ -582,8 +582,10 @@ impl App {
         let measurement_changed = new.adapter_id != self.settings.adapter_id;
         let longer = new.history_seconds > self.settings.history_seconds;
         (new.x, new.y, new.width, new.height) = (self.settings.x, self.settings.y, self.settings.width, self.settings.height);
-        // L'affichage réduit se choisit dans le menu, pas dans la fenêtre des paramètres.
-        new.reduced = self.settings.reduced;
+        if new.reduced && !self.settings.reduced {
+            // Passage à l'affichage réduit : la hauteur de l'affichage complet est mémorisée pour le retour.
+            new.height = (self.client_size().1 as f32 / self.scale_factor()).round() as i32;
+        }
         new.dark = crate::theme::effective(new.follow_system_theme, new.dark);
         new.normalize();
         self.settings = new;
@@ -1004,6 +1006,8 @@ fn perform(hwnd: HWND, action: Action) {
                 app.hover = -1;
             });
             fit_window(hwnd);
+            // Une fenêtre des paramètres ouverte montre le nouvel état de la case.
+            crate::settings_window::set_reduced(reduced);
             if let Some(Some(error)) = with_app(App::save_settings) {
                 message_box(hwnd, &error, MB_OK | MB_ICONWARNING);
             }
@@ -1357,6 +1361,33 @@ fn settings_check(hwnd: HWND, report: &Path) -> Vec<(&'static str, bool)> {
     };
     checks.push(("UnreadableEntryKeepsValue", opacity_after("abc") == Some(70)));
     checks.push(("OutOfRangeEntryClamped", opacity_after("5") == Some(35) && closed()));
+
+    // Case « Affichage réduit » : enregistrée, elle réduit le widget au bandeau des débits ; décochée, elle rend sa taille.
+    let shape = || {
+        let bounds = window_bounds(hwnd);
+        with_app(|app| (app.settings.reduced, bounds.bottom, bounds.height(), app.wanted_size().1))
+    };
+    let reduced_by_box = |on: bool| {
+        let controls = open()?;
+        let shown = unsafe { SendMessageW(controls.reduced, BM_GETCHECK, None, None) }.0 == 1;
+        check(&controls, controls.reduced, on);
+        button(&controls, IDOK);
+        shape().map(|shape| (shown, shape))
+    };
+    let full = shape();
+    let reduced = reduced_by_box(true);
+    checks.push(("ReducedBoxReduces", matches!((full, reduced), (Some((false, bottom, height, _)), Some((false, (true, low, band, wanted)))) if low == bottom && band == wanted && band < height / 2)));
+    // Le menu du widget et la case d'une fenêtre ouverte restent d'accord.
+    let follows = open().is_some_and(|controls| {
+        perform(hwnd, Action::Reduce(false));
+        let unchecked = unsafe { SendMessageW(controls.reduced, BM_GETCHECK, None, None) }.0 == 0;
+        perform(hwnd, Action::Reduce(true));
+        let rechecked = unsafe { SendMessageW(controls.reduced, BM_GETCHECK, None, None) }.0 == 1;
+        button(&controls, IDCANCEL);
+        unchecked && rechecked
+    });
+    checks.push(("ReducedBoxFollowsMenu", follows));
+    checks.push(("ReducedBoxRestores", reduced_by_box(false).map(|(shown, shape)| (shown, Some(shape))) == Some((true, full))));
     checks
 }
 

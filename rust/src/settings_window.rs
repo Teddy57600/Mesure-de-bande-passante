@@ -368,6 +368,7 @@ struct State {
     fixed_scale: Number,
     on_top: HWND,
     hide_in_fullscreen: HWND,
+    reduced: HWND,
     show_at_startup: HWND,
     start_with_windows: HWND,
     show_public_ipv4: HWND,
@@ -450,6 +451,7 @@ impl State {
         draft.follow_system_theme = theme == 2;
         draft.dark = if theme == 2 { crate::theme::effective(true, draft.dark) } else { theme == 0 };
         draft.hide_in_fullscreen = checked(self.hide_in_fullscreen);
+        draft.reduced = checked(self.reduced);
         draft.opacity_percent = self.opacity.value().round() as i32;
         draft.fixed_scale_mbps = self.fixed_scale.value();
         draft.always_on_top = checked(self.on_top);
@@ -1085,21 +1087,23 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
     let cell = ui.row(7, 32, "Affichage");
     let on_top = ui.check((cell.0, cell.1, 108, cell.3), "Premier plan", settings.always_on_top);
     let hide_in_fullscreen = ui.check((cell.0 + 112, cell.1, cell.2 - 112, cell.3), "Masquer en plein écran", settings.hide_in_fullscreen);
-    let cell = ui.row(8, 32, "Au lancement");
+    let cell = ui.row(8, 32, "Affichage réduit");
+    let reduced = ui.check(cell, "Débits seuls, sans le graphique", settings.reduced);
+    let cell = ui.row(9, 32, "Au lancement");
     let show_at_startup = ui.check(cell, "Afficher le widget", !settings.start_hidden);
-    let cell = ui.row(9, 32, "Démarrage");
+    let cell = ui.row(10, 32, "Démarrage");
     let starts_with_windows = startup.as_ref().is_some_and(Registration::enabled);
     let start_with_windows = ui.check(cell, "Lancer MiniDébit avec Windows", starts_with_windows);
-    let cell = ui.row(10, 32, "Déplacement");
+    let cell = ui.row(11, 32, "Déplacement");
     let snap = ui.check(cell, "Accrocher aux bords de l’écran", settings.snap_to_edges);
-    let cell = ui.row(11, 32, "Adresse externe");
+    let cell = ui.row(12, 32, "Adresse externe");
     let show_public_ipv4 = ui.check(cell, "Afficher l’IPv4 publique", settings.show_public_ipv4);
     ui.hint(
-        "La période affichée est indépendante du délai de mesure.\nLe cumul peut compter deux fois le trafic d’un VPN.\nIPv4 publique : recherche via ipify, toutes les 10 minutes, si la carte\nmesurée porte la route par défaut. Désactiver arrête les requêtes.",
+        "Le cumul peut compter deux fois le trafic d’un VPN.\nIPv4 publique : recherche via ipify, toutes les 10 minutes, si la carte\nmesurée porte la route par défaut. Désactiver arrête les requêtes.",
         12,
-        413,
+        445,
         476,
-        85,
+        66,
     );
 
     // Graphique.
@@ -1240,6 +1244,7 @@ fn build(hwnd: HWND, instance: HINSTANCE, owner: Option<HWND>, scale: f32, setti
         fixed_scale,
         on_top,
         hide_in_fullscreen,
+        reduced,
         show_at_startup,
         start_with_windows,
         show_public_ipv4,
@@ -1295,6 +1300,11 @@ pub fn run_capture(settings: &Settings, tab: usize, path: PathBuf, history: &str
     }
 }
 
+/// Le widget a changé d'affichage par son menu : la case d'une fenêtre ouverte suit.
+pub fn set_reduced(on: bool) {
+    with_state(|state| set_check(state.reduced, on));
+}
+
 /// Contrôles utiles au contrôle interne (`--self-check`) : il simule des choix puis enregistre.
 pub struct TestControls {
     pub window: HWND,
@@ -1305,6 +1315,7 @@ pub struct TestControls {
     pub reset_frame: HWND,
     pub show_public_ipv4: HWND,
     pub start_with_windows: HWND,
+    pub reduced: HWND,
 }
 
 pub fn test_controls() -> Option<TestControls> {
@@ -1316,6 +1327,7 @@ pub fn test_controls() -> Option<TestControls> {
         frame_enabled: state.frame_enabled,
         show_public_ipv4: state.show_public_ipv4,
         start_with_windows: state.start_with_windows,
+        reduced: state.reduced,
         reset_frame: state
             .actions
             .iter()
