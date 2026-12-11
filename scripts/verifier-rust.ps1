@@ -6,7 +6,7 @@
 #   widget-apres-parametres.png   widget après l'enregistrement fait par le contrôle interne
 #   widget-demo*.png        captures sur données de démonstration, sans et avec le bandeau du survol
 #   parametres-*.png        les six onglets de la fenêtre des paramètres (réglages par défaut)
-#   consommation-*.png     fenêtre Consommation sur données de démonstration : 24 h, 7 j, 30 j, 90 j, thème sombre
+#   consommation-*.png     fenêtre Consommation sur données de démonstration : 24 h, 7 j, 30 j, 90 j, 12 mois, thème sombre
 #   consommation-format*.png, consommation-copie.png   la même fenêtre lisant une base jetable, ou la copie
 #                           de la base réelle ; le fichier .txt voisin donne le nombre de mesures lues
 #   reglages-sombre.json, widget-sombre.png, parametres-sombre-*.png   réglages d'essai relus par l'exécutable
@@ -73,13 +73,13 @@ foreach ($option in $tabs.Keys) {
 "Paramètres : $($tabs.Count) onglets capturés dans $results\parametres-*.png"
 
 # Fenêtre Consommation, seule, sur données de démonstration : une capture par période.
-foreach ($view in 'day', 'week', 'month', 'quarter') {
+foreach ($view in 'day', 'week', 'month', 'quarter', 'year') {
     $image = "$results\consommation-$view.png"
     Remove-Item $image -ErrorAction SilentlyContinue
     Invoke-Diagnostic @('--capture-usage', "`"$image`"", '--usage-view', $view) 20
     Test-Capture $image
 }
-"Consommation : 4 périodes capturées dans $results\consommation-*.png"
+"Consommation : 5 périodes capturées dans $results\consommation-*.png"
 
 # Réglages d'essai (thème sombre, couleurs, cadre épais en tirets, bits/s) : le widget et la fenêtre
 # des paramètres doivent les montrer. Le fichier reste dans resultats ; rien d'autre n'est écrit.

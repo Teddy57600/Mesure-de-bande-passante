@@ -11,18 +11,20 @@ pub enum View {
     Week,
     Month,
     Quarter,
+    Year,
 }
 
-pub const VIEWS: [View; 4] = [View::Day, View::Week, View::Month, View::Quarter];
+pub const VIEWS: [View; 5] = [View::Day, View::Week, View::Month, View::Quarter, View::Year];
 
 impl View {
-    /// Nombre de barres : heures pour 24 h, jours du calendrier local sinon.
+    /// Nombre de barres : heures pour 24 h, mois du calendrier local pour 12 mois, jours sinon.
     pub fn count(self) -> usize {
         match self {
             View::Day => 24,
             View::Week => 7,
             View::Month => 30,
             View::Quarter => 90,
+            View::Year => 12,
         }
     }
 
@@ -32,6 +34,7 @@ impl View {
             View::Week => "7 j",
             View::Month => "30 j",
             View::Quarter => "90 j",
+            View::Year => "12 mois",
         }
     }
 
@@ -41,7 +44,7 @@ impl View {
 
     /// Nom de la période sur la ligne de commande (`--usage-view`).
     pub fn named(name: &str) -> Option<View> {
-        ["day", "week", "month", "quarter"].iter().position(|known| *known == name).map(|index| VIEWS[index])
+        ["day", "week", "month", "quarter", "year"].iter().position(|known| *known == name).map(|index| VIEWS[index])
     }
 }
 
@@ -101,6 +104,12 @@ impl Civil {
         Civil::from_days(self.days() + days)
     }
 
+    /// Premier jour du mois, à minuit, `months` mois plus tard (ou plus tôt).
+    pub fn month_plus(&self, months: i64) -> Civil {
+        let index = self.year as i64 * 12 + self.month as i64 - 1 + months;
+        Civil { year: index.div_euclid(12) as i32, month: index.rem_euclid(12) as u32 + 1, day: 1, hour: 0, minute: 0 }
+    }
+
     /// 0 = dimanche, comme `SYSTEMTIME`.
     pub fn weekday(&self) -> u32 {
         (self.days() + 4).rem_euclid(7) as u32
@@ -126,7 +135,7 @@ impl Zone for WindowsZone {
     }
 }
 
-/// Heures ou jours du calendrier local, du plus ancien au plus récent ; le dernier contient « maintenant ».
+/// Heures, jours ou mois du calendrier local, du plus ancien au plus récent ; le dernier contient « maintenant ».
 pub fn ranges(view: View, now_ms: i64, zone: &dyn Zone) -> Vec<(i64, i64)> {
     let local = zone.local(now_ms);
     let count = view.count() as i64;
@@ -134,6 +143,9 @@ pub fn ranges(view: View, now_ms: i64, zone: &dyn Zone) -> Vec<(i64, i64)> {
         // Pas d'une heure écoulée depuis l'heure locale en cours : un changement d'heure ne fusionne ni ne saute de barre.
         let hour = zone.utc(Civil { minute: 0, ..local });
         (0..count).map(|i| (hour + (i - count + 1) * HOUR_MS, hour + (i - count + 2) * HOUR_MS)).collect()
+    } else if view == View::Year {
+        // Mois entiers du calendrier : le mois en cours et les onze précédents.
+        (0..count).map(|i| (zone.utc(local.month_plus(i - count + 1)), zone.utc(local.month_plus(i - count + 2)))).collect()
     } else {
         (0..count).map(|i| (zone.utc(local.midnight_plus(i - count + 1)), zone.utc(local.midnight_plus(i - count + 2)))).collect()
     }
@@ -209,11 +221,16 @@ pub fn load(path: &Path, view: View, now_ms: i64, zone: &dyn Zone) -> Report {
 /// Données d'exemple reproductibles pour les captures de documentation, identiques à celles de
 /// la version C# ; jamais mêlées à de vraies mesures.
 pub fn demo(view: View, now_ms: i64, zone: &dyn Zone) -> Report {
-    let hours = if view == View::Day { 1.0 } else { 24.0 };
     let buckets = ranges(view, now_ms, zone)
         .into_iter()
         .enumerate()
         .map(|(i, (start, end))| {
+            // Une heure, un jour, ou la durée du mois.
+            let hours = match view {
+                View::Day => 1.0,
+                View::Year => ((end - start) / HOUR_MS) as f64,
+                _ => 24.0,
+            };
             let wave = 0.35 + 0.65 * ((i as f64 * 1.37 + view.index() as f64).sin() * 0.5 + 0.5).powi(2);
             let received = wave * hours * 190e6;
             let sent = received * (0.08 + 0.1 * ((i as f64 * 2.1).sin() * 0.5 + 0.5));
@@ -238,6 +255,8 @@ pub fn label(bucket: &Bucket, view: View, full: bool, zone: &dyn Zone) -> String
     match (view, full) {
         (View::Day, false) => format!("{:02} h", start.hour),
         (View::Day, true) => format!("{}, {:02} h – {:02} h", os::format_date(start, "dddd d MMMM"), start.hour, zone.local(bucket.end).hour),
+        (View::Year, false) => os::format_date(start, "MMM"),
+        (View::Year, true) => os::format_date(start, "MMMM yyyy"),
         (_, true) => os::format_date(start, "dddd d MMMM yyyy"),
         (View::Week, false) => os::format_date(start, "ddd dd"),
         _ => format!("{:02}/{:02}", start.day, start.month),
@@ -263,7 +282,7 @@ pub fn iso(utc_ms: i64, zone: &dyn Zone) -> String {
     )
 }
 
-/// Une ligne par heure ou par jour : volumes en octets, pics en octets par seconde.
+/// Une ligne par heure, par jour ou par mois : volumes en octets, pics en octets par seconde.
 pub fn csv(report: &Report, zone: &dyn Zone) -> String {
     let mut csv = String::from("debut;fin;reception_octets;envoi_octets;pic_reception_octets_par_seconde;pic_envoi_octets_par_seconde;duree_mesuree_secondes;mesures\r\n");
     for bucket in &report.buckets {
@@ -380,6 +399,18 @@ mod tests {
         assert_eq!(ranges(View::Month, now, &WINTER).len(), 30);
         let quarter = ranges(View::Quarter, now, &WINTER);
         assert_eq!((quarter.len(), quarter[0].0), (90, civil(2026, 9, 11, 23, 0).as_utc_ms()));
+
+        // 12 mois : mois entiers du calendrier local, le mois en cours en dernier, année précédente comprise.
+        let year = ranges(View::Year, now, &WINTER);
+        assert_eq!(year.len(), 12);
+        assert_eq!(year[0].0, civil(2025, 12, 31, 23, 0).as_utc_ms(), "1er janvier 2026, heure locale");
+        assert_eq!(*year.last().unwrap(), (civil(2026, 11, 30, 23, 0).as_utc_ms(), civil(2026, 12, 31, 23, 0).as_utc_ms()));
+        assert!(year.windows(2).all(|pair| pair[0].1 == pair[1].0), "mois contigus");
+        assert_eq!(year.iter().map(|(start, end)| (end - start) / DAY_MS).collect::<Vec<_>>(), [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]);
+        let february = ranges(View::Year, civil(2024, 2, 29, 12, 0).as_utc_ms(), &WINTER);
+        assert_eq!((WINTER.local(february[0].0), WINTER.local(february[11].0)), (civil(2023, 3, 1, 0, 0), civil(2024, 2, 1, 0, 0)));
+        assert_eq!((View::named("year"), View::Year.index(), View::Year.title()), (Some(View::Year), 4, "12 mois"));
+        assert_eq!((civil(2026, 1, 31, 9, 5).month_plus(1), civil(2026, 1, 15, 0, 0).month_plus(-13)), (civil(2026, 2, 1, 0, 0), civil(2024, 12, 1, 0, 0)));
     }
 
     #[test]
@@ -435,6 +466,11 @@ mod tests {
         assert_eq!(report.buckets, all.buckets);
         assert_eq!((report.today, report.week, report.month), (all.today, all.week, all.month));
         assert_eq!(load(&path, View::Quarter, now, &zone).period().samples, 250);
+        // 12 mois : tout est en mars 2026, dont le changement d'heure ; les onze mois précédents sont vides.
+        let year = load(&path, View::Year, now, &zone);
+        assert_eq!(year.buckets.iter().map(|bucket| bucket.total.samples).collect::<Vec<_>>(), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 250]);
+        assert_eq!((zone.local(year.buckets[11].start), zone.local(year.buckets[11].end)), (civil(2026, 3, 1, 0, 0), civil(2026, 4, 1, 0, 0)));
+        assert_eq!((year.buckets[11].end - year.buckets[11].start) / HOUR_MS, 31 * 24 - 1, "mars compte une heure de moins");
         // 24 h : l'heure en cours vient de commencer, sa mesure de la demie n'existe pas encore.
         assert_eq!(load(&path, View::Day, now, &zone).period().samples, 23);
         let _ = std::fs::remove_dir_all(&folder);
@@ -462,6 +498,8 @@ mod tests {
         let wave = 0.35 + 0.65 * (2f64.sin() * 0.5 + 0.5).powi(2);
         assert_eq!(report.buckets[0].total.received, wave * 24.0 * 190e6);
         assert_eq!(demo(View::Day, now, &WINTER).buckets[0].total.seconds, 3600.0);
+        let year = demo(View::Year, now, &WINTER);
+        assert_eq!((year.buckets.len(), year.buckets[0].total.seconds, year.buckets[1].total.seconds), (12, 31.0 * 86_400.0, 28.0 * 86_400.0));
         assert_eq!(report.today.received, 0.6 * 2.9e9);
     }
 
@@ -475,6 +513,9 @@ mod tests {
         let week = unavailable(View::Month, now, &WINTER, "essai");
         assert_eq!(label(&week.buckets[29], View::Month, false, &WINTER), "10/12");
         assert!(label(&week.buckets[29], View::Month, true, &WINTER).contains("2026"));
+        let year = unavailable(View::Year, now, &WINTER, "essai");
+        assert!(!label(&year.buckets[11], View::Year, false, &WINTER).is_empty());
+        assert!(label(&year.buckets[0], View::Year, true, &WINTER).ends_with("2026") && !label(&year.buckets[0], View::Year, true, &WINTER).contains(" 1 "));
 
         report.buckets.truncate(1);
         report.buckets[0].total = Total { received: 1_234_567.0, sent: 890.0, peak_down: 1_500.5, peak_up: 12.25, seconds: 3_599.5, samples: 3_600 };

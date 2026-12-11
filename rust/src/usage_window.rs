@@ -326,7 +326,8 @@ impl State {
         if !buckets.is_empty() {
             let slot = chart.Width / buckets.len() as f32;
             let width = (slot * 0.62).clamp(1.5, 34.0);
-            let step = ((buckets.len() as f32 / (chart.Width / 52.0).floor()).ceil() as usize).max(1);
+            // Douze barres au plus (12 mois, 7 j) : chacune est nommée.
+            let step = if buckets.len() <= 12 { 1 } else { ((buckets.len() as f32 / (chart.Width / 52.0).floor()).ceil() as usize).max(1) };
             for (i, bucket) in buckets.iter().enumerate() {
                 let total = &bucket.total;
                 let hovered = i as i32 == self.hover_bar;

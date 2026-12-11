@@ -6,7 +6,7 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-2.2.0-0078FF?style=flat-square" alt="Version 2.2.0" />
+<img src="https://img.shields.io/badge/version-2.3.0-0078FF?style=flat-square" alt="Version 2.3.0" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
 <img src="https://img.shields.io/badge/Rust-Win32-B7410E?style=flat-square" alt="Rust, API Windows" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
@@ -43,7 +43,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 | 🎨 **Votre apparence** | Couleurs, polices, grille, cadre, marges et bandeau compact. |
 | 🪟 **Une présence discrète** | En-tête au survol, zone de notification et accrochage aux bords de l’écran. |
 | 🗃️ **Des données conservées** | Chaque mesure enregistrée dans SQLite ; graphique retrouvé au lancement ; export CSV. |
-| 📊 **Votre consommation** | Volumes par heure et par jour, totaux sur 7 et 30 jours, export CSV. |
+| 📊 **Votre consommation** | Volumes par heure, par jour et par mois, totaux sur 7 et 30 jours, export CSV. |
 | ⚙️ **Des réglages indépendants** | Fréquence des mesures, période du graphique et lissage configurés séparément. |
 
 <a id="apercu"></a>
@@ -218,21 +218,21 @@ Pour lancer MiniDébit à l’ouverture de session Windows, cocher **Général �
 
 ## 📊 Consommation
 
-**Clic droit → Consommation…**, ou **Ctrl+H** lorsque le widget est actif, ouvre une fenêtre qui exploite l’historique SQLite : les volumes reçus et envoyés, par heure ou par jour. Elle reprend le thème clair ou sombre, les couleurs de réception et d’envoi, la grille et le cadre choisis pour le widget.
+**Clic droit → Consommation…**, ou **Ctrl+H** lorsque le widget est actif, ouvre une fenêtre qui exploite l’historique SQLite : les volumes reçus et envoyés, par heure, par jour ou par mois. Elle reprend le thème clair ou sombre, les couleurs de réception et d’envoi, la grille et le cadre choisis pour le widget.
 
 ![Fenêtre Consommation](docs/usage.png)
 
 La capture utilise des données de démonstration.
 
 - **Trois cartes** résument aujourd’hui, les 7 derniers jours et les 30 derniers jours.
-- **Quatre périodes** : 24 h (une barre par heure), 7 j, 30 j et 90 j (une barre par jour du calendrier local). Chaque barre empile la réception, en bas, et l’envoi, au-dessus.
+- **Cinq périodes** : 24 h (une barre par heure), 7 j, 30 j et 90 j (une barre par jour du calendrier local) et, depuis la version 2.3.0, 12 mois (une barre par mois du calendrier : le mois en cours et les onze précédents). Chaque barre empile la réception, en bas, et l’envoi, au-dessus.
 - **Survoler une barre** affiche ses volumes et ses pics de débit en réception et en envoi.
-- **Exporter CSV** enregistre la période affichée : une ligne par heure ou par jour, volumes en octets, pics en octets par seconde.
+- **Exporter CSV** enregistre la période affichée : une ligne par heure, par jour ou par mois, volumes en octets, pics en octets par seconde.
 - **Clavier** : ← et → changent de période, F5 actualise, Échap ferme. La fenêtre se déplace en la faisant glisser et s’ouvre à côté du widget.
 
 Les volumes additionnent toutes les cartes enregistrées dans l’historique, en unités décimales. Si l’historique est désactivé, la fenêtre le signale et n’affiche que ce qui est déjà enregistré.
 
-Depuis la version 2.2.0, les heures passées sont lues dans les totaux par heure de l’historique, et seule l’heure en cours dans les mesures : les vues 30 j et 90 j ne dépendent plus de la conservation des mesures (7 jours par défaut), mais de celle des totaux par heure (400 jours par défaut), rappelée sous le titre de la fenêtre. Les jours restent ceux du calendrier local, changement d’heure compris. Après la mise à jour, ces vues se remplissent au fil des jours : elles partent des mesures qui existaient encore à la première ouverture. Dans un fuseau décalé de 30 ou 45 minutes par rapport à l’heure UTC, la première et la dernière demi-heure d’un jour ne sont comptées que tant que leurs mesures sont conservées.
+Depuis la version 2.2.0, les heures passées sont lues dans les totaux par heure de l’historique, et seule l’heure en cours dans les mesures : les vues 30 j et 90 j ne dépendent plus de la conservation des mesures (7 jours par défaut), mais de celle des totaux par heure (400 jours par défaut), rappelée sous le titre de la fenêtre. Les jours restent ceux du calendrier local, changement d’heure compris. Après la mise à jour, ces vues se remplissent au fil des jours : elles partent des mesures qui existaient encore à la première ouverture. La vue 12 mois, elle, demande une conservation des totaux par heure d’au moins 366 jours pour être complète (400 jours par défaut) ; avec une durée plus courte, les mois les plus anciens restent vides ou partiels. Dans un fuseau décalé de 30 ou 45 minutes par rapport à l’heure UTC, la première et la dernière demi-heure d’un jour ne sont comptées que tant que leurs mesures sont conservées.
 
 La lecture se fait en arrière-plan, par une connexion en lecture seule : l’enregistrement des mesures continue pendant ce temps. Les totaux sont actualisés toutes les 30 secondes ; comme les mesures sont écrites par lots, les 30 dernières secondes peuvent ne pas encore être comptées.
 
@@ -273,7 +273,7 @@ L’onglet Débits peut être capturé avec `--capture-rate-settings chemin.png`
 L’onglet Historique peut être capturé avec `--capture-history-settings chemin.png`.
 L’onglet Cadre peut être capturé avec `--capture-frame-settings chemin.png`.
 L’onglet Texte Max peut être capturé avec `--capture-max-settings chemin.png`.
-La fenêtre Consommation peut être capturée avec `--capture-usage chemin.png`, sur des données de démonstration ; `--usage-view day|week|month|quarter` choisit la période, et `--history-db chemin.sqlite` affiche à la place une base existante, lue sans la modifier.
+La fenêtre Consommation peut être capturée avec `--capture-usage chemin.png`, sur des données de démonstration ; `--usage-view day|week|month|quarter|year` choisit la période, et `--history-db chemin.sqlite` affiche à la place une base existante, lue sans la modifier.
 Ajouter `--diagnostic-settings chemin.json` à une capture ou un diagnostic pour vérifier des réglages personnalisés dans un fichier distinct, sans écrire les paramètres utilisateur.
 Les diagnostics désactivent l’historique par défaut ; ajouter `--history-db chemin.sqlite` pour tester les écritures dans une base distincte des données utilisateur. `--long-benchmark` prolonge le diagnostic à 72 secondes, dont environ 70 secondes mesurées après démarrage.
 Ajouter `--compact` à un diagnostic pour capturer le widget ou l’onglet Débits en mode compact sans modifier les paramètres utilisateur.
