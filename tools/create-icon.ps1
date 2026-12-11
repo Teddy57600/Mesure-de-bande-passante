@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 $taskRoot = Split-Path $PSScriptRoot -Parent
-$taskAssets = Join-Path $taskRoot 'Bandwidth\Assets'
+$taskAssets = Join-Path $taskRoot 'rust\assets'
 New-Item -ItemType Directory -Path $taskAssets -Force | Out-Null
 
 # Draw a scalable vector composition, then package the PNG sizes in one Windows ICO.

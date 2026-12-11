@@ -66,7 +66,8 @@ pub struct Options {
     pub diagnostic: bool,
     /// Base SQLite dont le graphique reprend les mesures, en lecture seule ; absente : pas de reprise.
     pub history_path: Option<PathBuf>,
-    pub history_retention: Retention,
+    /// Inscription au démarrage de Windows ; absente en diagnostic et avec un dossier de données d'essai.
+    pub startup: Option<crate::startup::Registration>,
     pub capture: Option<PathBuf>,
     pub capture_hover: Option<PathBuf>,
     pub report: Option<PathBuf>,
@@ -109,7 +110,9 @@ struct App {
     displayed_adapter: String,
     history: VecDeque<Sample>,
     history_path: Option<PathBuf>,
-    history_retention: Retention,
+    /// Enregistre chaque mesure dans la base ; absent sans base.
+    recorder: Option<history::Recorder>,
+    startup: Option<crate::startup::Registration>,
     /// Seule la dernière lecture demandée est fusionnée.
     restore_ticket: usize,
     restored_samples: usize,
@@ -210,6 +213,9 @@ impl App {
         }
         self.smoother.update(&self.current, self.settings.rates.smoothing_level, !self.displayed_adapter.is_empty());
         self.update_public_ipv4();
+        if let Some(recorder) = &self.recorder {
+            recorder.record(&self.current, &self.monitor.active_adapter_key, &self.monitor.status, self.settings.interval_ms);
+        }
         self.sample_count += 1;
         self.history.push_back(self.current);
         self.trim_history();
@@ -228,6 +234,16 @@ impl App {
         if self.visible() {
             self.render();
         }
+    }
+
+    fn configure_recorder(&mut self) {
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.configure(self.settings.storage.enabled, self.settings.storage.retention_days);
+        }
+    }
+
+    fn retention(&self) -> Retention {
+        Retention { enabled: self.settings.storage.enabled, days: self.settings.storage.retention_days }
     }
 
     fn update_public_ipv4(&mut self) {
@@ -507,6 +523,7 @@ impl App {
         self.settings = new;
         self.fonts = Fonts::new(&self.settings);
         self.update_public_ipv4();
+        self.configure_recorder();
         if measurement_changed {
             // Autre carte : volumes de session et graphique repartent de zéro.
             self.monitor.reset();
@@ -674,6 +691,9 @@ impl App {
             "TotalUp": self.monitor.total_up(),
             "ExternalIpv4": self.public_ipv4.address,
             "ExternalIpv4Error": self.public_ipv4.last_error,
+            "StoredSamples": self.recorder.as_ref().map_or(0, history::Recorder::stored),
+            "DroppedSamples": self.recorder.as_ref().map_or(0, history::Recorder::dropped),
+            "StorageStatus": self.recorder.as_ref().map_or_else(|| "Historique désactivé".to_string(), history::Recorder::status),
             "HistoryRead": self.history_path.is_some(),
             "RestoredSamples": self.restored_samples,
             "DpiScale": self.scale_factor(),
@@ -731,7 +751,7 @@ fn show_menu(hwnd: HWND, at: POINT) {
             let _ = AppendMenuW(menu, flags, id, PCWSTR(text.as_ptr()));
         }
     };
-    add(MF_STRING | MF_GRAYED, 0, &format!("{TITLE} {VERSION} (Rust)"));
+    add(MF_STRING | MF_GRAYED, 0, &format!("{TITLE} {VERSION}"));
     add(MF_SEPARATOR, 0, "");
     add(MF_STRING, MENU_TOGGLE, if visible { "Masquer" } else { "Afficher" });
     add(MF_STRING, MENU_SETTINGS, "Paramètres…");
@@ -799,12 +819,13 @@ fn perform(hwnd: HWND, action: Action) {
         },
         Action::Settings => {
             // À côté du widget s'il est visible ; un diagnostic ne prend pas le focus.
-            let request = with_app(|app| (app.settings.clone(), app.visible().then(|| window_bounds(hwnd)), !app.options.enabled, app.history_path.clone()));
-            if let Some((settings, beside, activate, history)) = request {
+            let request = with_app(|app| {
+                let status = app.recorder.as_ref().map_or_else(|| "Historique désactivé".to_string(), history::Recorder::status);
+                (app.settings.clone(), app.visible().then(|| window_bounds(hwnd)), !app.options.enabled, app.history_path.clone(), status, app.startup.clone())
+            });
+            if let Some((settings, beside, activate, history, status, startup)) = request {
                 let history = history.map_or_else(|| "(aucune : diagnostic sans --history-db)".to_string(), |path| path.display().to_string());
-                // En diagnostic, la case « Lancer avec Windows » reste décochée et le registre n'est pas touché.
-                let startup = activate.then(crate::startup::Registration::for_this_program);
-                crate::settings_window::open(Some(hwnd), &settings, beside, activate, &history, startup);
+                crate::settings_window::open(Some(hwnd), &settings, beside, activate, &history, &status, startup);
             }
         }
         Action::Export => {
@@ -819,7 +840,7 @@ fn perform(hwnd: HWND, action: Action) {
             // À côté du widget s'il est visible ; un diagnostic ne prend pas le focus et ne lit que la base donnée.
             let request = with_app(|app| {
                 let source = app.history_path.clone().map_or_else(|| Source::Unavailable("aucune base (diagnostic sans --history-db)".into()), Source::Database);
-                (app.settings.clone(), source, app.history_retention, app.visible().then(|| window_bounds(hwnd)), !app.options.enabled)
+                (app.settings.clone(), source, app.retention(), app.visible().then(|| window_bounds(hwnd)), !app.options.enabled)
             });
             if let Some((settings, source, retention, beside, activate)) = request {
                 usage_window::open(&settings, source, retention, beside, activate);
@@ -1325,6 +1346,10 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
                     let _ = KillTimer(Some(hwnd), TIMER_MEASURE);
                 }
                 app.remove_tray_icon();
+                // Le dernier lot de mesures est écrit avant la fermeture ; l'attente est bornée.
+                if let Some(recorder) = app.recorder.as_mut() {
+                    recorder.close();
+                }
                 app.save_settings()
             });
             if let Some(Some(error)) = error {
@@ -1361,7 +1386,7 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
 
 /// Ouvre le widget et traite ses messages jusqu'à sa fermeture ; renvoie le code de sortie.
 pub fn run(options: Options) -> i32 {
-    let Options { mut settings, settings_path, diagnostic, history_path, history_retention, capture, capture_hover, report, self_check, demo_chart, long_benchmark, activation } =
+    let Options { mut settings, settings_path, diagnostic, history_path, startup, capture, capture_hover, report, self_check, demo_chart, long_benchmark, activation } =
         options;
     settings.normalize();
     unsafe {
@@ -1433,8 +1458,9 @@ pub fn run(options: Options) -> i32 {
             lookup_allowed: !diagnostic || report.is_some(),
             displayed_adapter: String::new(),
             history: VecDeque::new(),
+            recorder: history_path.clone().map(|path| history::Recorder::new(path, std::time::Duration::from_secs(30))),
             history_path,
-            history_retention,
+            startup,
             restore_ticket: 0,
             restored_samples: 0,
             restored: channel(),
@@ -1460,6 +1486,7 @@ pub fn run(options: Options) -> i32 {
             exit_code: 0,
         };
         app.create_tooltip(instance);
+        app.configure_recorder();
         app.add_tray_icon();
         app.tick();
         app.restore_history();

@@ -78,12 +78,12 @@ impl Drop for Key {
 }
 
 impl Registration {
-    /// Inscription de cet exécutable ; son nom diffère de celui de la version C#, qui garde la sienne.
+    /// Inscription de cet exécutable, sous le nom déjà utilisé par la version C# qu'il remplace.
     pub fn for_this_program() -> Registration {
         Registration {
             run_key: r"Software\Microsoft\Windows\CurrentVersion\Run".into(),
             approved_key: r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run".into(),
-            name: "MiniDebitRust".into(),
+            name: "MiniDebit".into(),
             executable: std::env::current_exe().map(|path| path.display().to_string()).unwrap_or_default(),
         }
     }
@@ -204,7 +204,7 @@ mod tests {
     fn inscription_de_ce_programme() {
         // Lecture seule : la vraie clé n'est pas modifiée par les tests.
         let startup = Registration::for_this_program();
-        assert_eq!((startup.name.as_str(), startup.run_key.as_str()), ("MiniDebitRust", r"Software\Microsoft\Windows\CurrentVersion\Run"));
+        assert_eq!((startup.name.as_str(), startup.run_key.as_str()), ("MiniDebit", r"Software\Microsoft\Windows\CurrentVersion\Run"));
         assert!(startup.command().starts_with('"') && startup.command().ends_with(".exe\""));
     }
 }

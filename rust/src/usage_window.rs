@@ -38,7 +38,7 @@ pub enum Source {
     Unavailable(String),
 }
 
-/// Réglages de l'historique de la version C#, qui seule enregistre : ils disent ce que la base contient.
+/// Réglages de l'historique : ils disent ce que la base contient.
 #[derive(Clone, Copy)]
 pub struct Retention {
     pub enabled: bool,
@@ -270,9 +270,9 @@ impl State {
         g.fill_ellipse(down.opaque(), rect(13.0, 14.0, 6.0, 6.0));
         segments(g, 25.0, 8.0, 20.0, &[("MINIDÉBIT", foreground.opaque(), &fonts.title), ("  CONSOMMATION", muted.opaque(), &fonts.title)]);
         let caption = if self.retention.enabled {
-            format!("Historique de la version C#, conservé {} jours · lecture seule · toutes les cartes mesurées", self.retention.days)
+            format!("Historique conservé {} jours · volumes de toutes les cartes mesurées", self.retention.days)
         } else {
-            "Historique désactivé dans la version C# : aucune nouvelle mesure n’est enregistrée".to_string()
+            "Historique désactivé : aucune nouvelle mesure n’est enregistrée (Paramètres → Historique)".to_string()
         };
         text(g, &caption, &fonts.small, muted.opaque(), rect(13.0, 30.0, w - 26.0, 16.0), ALIGN_NEAR);
         self.pill(g, export_place(), "EXPORTER CSV", self.hover_button == 0, false);
@@ -725,6 +725,7 @@ pub fn apply_settings(settings: &Settings) {
     let Some(hwnd) = handle() else { return };
     with_state(|state| {
         state.settings = settings.clone();
+        state.retention = Retention { enabled: settings.storage.enabled, days: settings.storage.retention_days };
         state.render();
     });
     unsafe {

@@ -9,9 +9,15 @@
       Copie la base réelle de la version C# par l'API de sauvegarde SQLite, par petits pas : sûr
       pendant que MiniDébit enregistre. La base réelle est ouverte en lecture seule.
 
-Usage : python -I scripts/base-essai-rust.py creer|copier ...
+  etat   CHEMIN [--jusqua ID] [--depuis MS]
+      Empreinte des mesures d'une base (formats 1 et 2, par la vue ou la table « measurements ») :
+      affiche « nombre id_max empreinte format sessions ». --jusqua limite aux identifiants
+      existants avant un essai, --depuis aux mesures qu'une purge ne retirera pas. La base est
+      ouverte en lecture seule.
+
+Usage : python -I scripts/base-essai-rust.py creer|copier|etat ...
 """
-import argparse, math, os, sqlite3, time
+import argparse, hashlib, math, os, sqlite3, time
 
 FORMAT_2 = """
 CREATE TABLE sources (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, adapter_id TEXT NOT NULL,
@@ -32,12 +38,25 @@ CREATE TABLE measurements (id INTEGER PRIMARY KEY, timestamp_utc_ms INTEGER NOT 
 """
 
 parser = argparse.ArgumentParser()
-parser.add_argument("action", choices=["creer", "copier"])
+parser.add_argument("action", choices=["creer", "copier", "etat"])
 parser.add_argument("chemin")
 parser.add_argument("--cartes", default="")
 parser.add_argument("--format", type=int, choices=[1, 2], default=2)
+parser.add_argument("--jusqua", type=int, default=2**62)
+parser.add_argument("--depuis", type=int, default=0)
 parser.add_argument("--source", default=os.path.join(os.environ["LOCALAPPDATA"], "MiniDebit", "traffic.sqlite"))
 args = parser.parse_args()
+
+if args.action == "etat":
+    db = sqlite3.connect(f"file:{args.chemin}?mode=ro", uri=True)
+    digest, count, highest = hashlib.sha256(), 0, 0
+    for row in db.execute("SELECT id, timestamp_utc_ms, session_id, adapter_id, adapter_name, interval_ms, elapsed_seconds, received_bytes, sent_bytes"
+                          " FROM measurements WHERE id <= ? AND timestamp_utc_ms >= ? ORDER BY id", (args.jusqua, args.depuis)):
+        digest.update(repr(row).encode()); count += 1; highest = row[0]
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    sessions = db.execute("SELECT COUNT(DISTINCT session_id) FROM measurements").fetchone()[0]
+    print(count, highest, digest.hexdigest(), version, sessions)
+    raise SystemExit
 
 for suffix in ("", "-journal"):
     if os.path.exists(args.chemin + suffix): os.remove(args.chemin + suffix)

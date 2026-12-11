@@ -6,13 +6,13 @@
 Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 
 <p>
-<img src="https://img.shields.io/badge/version-1.2.8-0078FF?style=flat-square" alt="Version 1.2.8" />
+<img src="https://img.shields.io/badge/version-2.0.0-0078FF?style=flat-square" alt="Version 2.0.0" />
 <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0F6CBD?style=flat-square" alt="Windows 10 et 11" />
-<img src="https://img.shields.io/badge/.NET-10-512BD4?style=flat-square" alt=".NET 10" />
+<img src="https://img.shields.io/badge/Rust-Win32-B7410E?style=flat-square" alt="Rust, API Windows" />
 <img src="https://img.shields.io/badge/historique-SQLite-FF7909?style=flat-square" alt="Historique SQLite" />
 </p>
 
-<p><a href="#demarrage">Démarrer</a> · <a href="#utilisation">Utiliser</a> · <a href="#reglages">Personnaliser</a> · <a href="#historique">Historique</a> · <a href="#consommation">Consommation</a> · <a href="#developpement">Compiler</a> · <a href="#rust">Version Rust</a></p>
+<p><a href="#demarrage">Démarrer</a> · <a href="#utilisation">Utiliser</a> · <a href="#reglages">Personnaliser</a> · <a href="#historique">Historique</a> · <a href="#consommation">Consommation</a> · <a href="#developpement">Compiler</a> · <a href="#rust">Version 2</a></p>
 
 </div>
 
@@ -27,7 +27,7 @@ Un graphique lisible, des valeurs stables et une apparence à votre mesure.</p>
 - [Historique SQLite](#historique)
 - [Consommation](#consommation)
 - [Compiler et vérifier](#developpement)
-- [Version Rust (en cours)](#rust)
+- [Version 2 : réécriture en Rust](#rust)
 
 <a id="fonctionnalites"></a>
 
@@ -69,7 +69,7 @@ MiniDébit ne s’ouvre qu’en un seul exemplaire. Le relancer alors qu’il fo
 
 Le widget s’affiche directement au démarrage lorsque **Général → Au lancement → Afficher le widget** est coché, comme dans la configuration par défaut. Décocher cette option permet un lancement masqué si souhaité. L’exécutable et la zone de notification utilisent la même icône MiniDébit, intégrée en neuf tailles de 16 à 256 px ; aucun fichier image externe n’est nécessaire pour lancer le programme. Le dessin est régénérable avec `tools\create-icon.ps1`.
 
-L’application utilise **C# / WinForms et .NET 10 Desktop**. L’exécutable est autonome : il embarque le runtime .NET, qui n’a donc pas besoin d’être installé sur un PC Windows 10/11 64 bits (x64). Le SDK est nécessaire uniquement pour compiler. Aucun droit administrateur n’est demandé par MiniDébit. Le numéro de version figure dans le titre de la fenêtre des paramètres et dans les propriétés de l’exécutable.
+L’application est écrite en **Rust**, directement sur l’API Windows. L’exécutable est autonome, d’environ 0,8 Mo : il ne demande ni runtime .NET ni redistribuable Visual C++ sur un PC Windows 10/11 64 bits (x64). La chaîne Rust est nécessaire uniquement pour compiler. Aucun droit administrateur n’est demandé par MiniDébit. Le numéro de version figure dans le titre de la fenêtre des paramètres et dans les propriétés de l’exécutable.
 
 <a id="utilisation"></a>
 
@@ -96,7 +96,7 @@ L’espace à gauche du graphique est calculé selon la largeur réelle des grad
 
 Au survol, le nom de la carte peut afficher son **IPv4 publique entre parenthèses**, par exemple `Ethernet 2 (203.0.113.42)`. **Général → Adresse externe → Afficher l’IPv4 publique**, activé par défaut, permet d’activer ou de désactiver cette information. Désactiver masque immédiatement l’adresse et annule la recherche en cours ; aucune nouvelle requête n’est lancée.
 
-La recherche HTTPS utilise le service [ipify](https://www.ipify.org), en arrière-plan, au lancement, lorsque la carte ou son IPv4 locale change, puis toutes les dix minutes. Le socket est lié à l’IPv4 locale et à l’interface Windows sélectionnée ; aucun proxy système ni basculement sur une autre carte n’est utilisé. Après un échec, le délai avant réessai est d’une minute, avec huit secondes maximum par tentative. L’IPv4 publique est celle observée par le service sur cette connexion : elle peut appartenir au routeur ou à une sortie VPN, et différer de l’IPv4 locale de la carte.
+La recherche HTTPS utilise le service [ipify](https://www.ipify.org), en arrière-plan, au lancement, lorsque la carte mesurée change, puis toutes les dix minutes (une minute après un échec), sans mandataire ni redirection. Elle passe par le composant HTTP de Windows, qui suit la route par défaut : l’adresse n’est donc demandée que si la carte mesurée porte cette route, et rien n’est affiché sinon (par exemple une carte physique mesurée pendant qu’un VPN est actif). Seule une adresse IPv4 publique valide est affichée ; désactiver l’option arrête les requêtes.
 
 Si la carte est hors ligne, sans IPv4 ou sans accès à ce service, le nom reste affiché seul. Le mode cumul de plusieurs cartes ne présente pas une adresse publique unique. Les débits, le graphique et SQLite continuent de fonctionner indépendamment de la recherche ; l’adresse publique n’est pas enregistrée dans la base.
 
@@ -236,11 +236,11 @@ Si la politique PowerShell bloque les scripts, exécuter uniquement ce script av
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 ```
 
-La compilation utilise le SDK 10.0.401 (ou un correctif compatible). Aucune bibliothèque NuGet externe n’est utilisée par le programme ; seuls les paquets du runtime .NET embarqué dans l’exécutable sont téléchargés depuis nuget.org s’ils ne sont pas déjà en cache. `MiniDebit.slnx` contient le programme et les tests. `build.ps1` conserve son état de compilation dans `artifacts\build-home`, vide le dossier `dist` puis y publie un exécutable unique, autonome et compressé : `dist\MiniDebit.exe`.
+La compilation demande la chaîne Rust `x86_64-pc-windows-msvc` (cargo) et les outils de compilation Visual Studio. Le code est dans `rust\` ; il n’utilise que les crates `windows`, `serde` et `serde_json`, et SQLite est celui de Windows (`winsqlite3.dll`). Le script lance les tests puis publie l’exécutable unique `dist\MiniDebit.exe` ; MiniDébit ne doit pas tourner depuis `dist` pendant la publication (`scripts\fermer-minidebit.ps1` le ferme proprement).
 
-Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, ainsi qu’une lecture réelle des interfaces Windows. Ils vérifient aussi une vraie base SQLite : intégrité, volumes, texte Unicode, annulation d’un lot invalide, purge, conversion d’une base de l’ancien format, écriture à la fermeture et erreur de stockage. Ils vérifient l’inscription au démarrage de Windows sur des clés de registre jetables, jamais sur la vraie. Pour la reprise du graphique, ils vérifient la relecture des mesures récentes d’une carte et la détection des interruptions. Pour la consommation, ils vérifient le découpage en heures et en jours, les totaux et les pics lus dans la base, l’export CSV et la lecture d’une base absente, illisible ou encore à l’ancien format.
+Les tests vérifient les débits, les compteurs remis à zéro, les connexions/déconnexions, le cumul par carte, les unités, les limites et la persistance des paramètres, une lecture réelle des interfaces Windows, l’historique sur des bases jetables (écriture par lots, purge, conversion de l’ancien format, lecture seule, base absente ou inaccessible), le découpage de la consommation en heures et en jours, les exports CSV, le filtrage de l’IPv4 publique et l’inscription au démarrage sur des clés de registre jetables.
 
-`scripts\verifier-migration-base.py` contrôle la conversion sur une copie d’une vraie base de l’ancien format, comparée ligne à ligne à l’original ; la base d’origine est seulement lue. `scripts\regenerer-captures.ps1` refait les captures des paramètres et de la consommation de ce guide.
+`scripts\verifier-rust.ps1` contrôle ensuite l’exécutable publié en mode diagnostic, à côté d’un MiniDébit en fonctionnement et sans toucher aux données de l’utilisateur : contrôle interne du câblage souris / clavier (`--self-check`), captures du widget, des six onglets des paramètres et de la fenêtre Consommation, mesure réelle de 32 secondes, puis reprise du graphique et enregistrement sur des bases d’essai créées par `scripts\base-essai-rust.py` — les mesures déjà présentes doivent rester intactes. Avec `-CopieBaseReelle`, il refait ces essais sur une copie de la base réelle, faite par l’API de sauvegarde de SQLite puis supprimée. `scripts\verifier-instance-unique.ps1 -DataDir dossier` vérifie le démarrage et l’instance unique sur un dossier de données d’essai : l’option `--data-dir dossier` de l’exécutable lui donne des réglages, un historique et une instance unique à part, sans inscription au démarrage de Windows.
 
 Pour obtenir une capture et un rapport de fonctionnement sans changer les paramètres utilisateur :
 
@@ -263,93 +263,32 @@ Les diagnostics désactivent l’historique par défaut ; ajouter `--history-db 
 Ajouter `--compact` à un diagnostic pour capturer le widget ou l’onglet Débits en mode compact sans modifier les paramètres utilisateur.
 Ajouter `--capture-hover chemin.png` au diagnostic pour capturer aussi le bandeau affiché au survol, sur le même relevé de trafic.
 
-Les compteurs sont lus avec l’API Windows exposée par [.NET NetworkInterface.GetIPStatistics](https://learn.microsoft.com/en-us/dotnet/api/system.net.networkinformation.networkinterface.getipstatistics). Le temps entre relevés est mesuré par une horloge monotone ; l’ajout, le retrait ou la remise à zéro des compteurs d’une carte ne produit pas de pic artificiel.
+Les compteurs sont lus avec l’API Windows (`GetAdaptersAddresses`, `GetIfEntry2`). Le temps entre relevés est mesuré par une horloge monotone ; l’ajout, le retrait ou la remise à zéro des compteurs d’une carte ne produit pas de pic artificiel. Le diagnostic `--smoke-report` écrit l’IPv4 publique du poste dans son rapport : ne pas le diffuser.
 
 <a id="rust"></a>
 
-## 🦀 Version Rust (en cours)
+## 🦀 Version 2 : réécriture en Rust
 
-Une réécriture de MiniDébit en Rust est en cours dans le dossier `rust\`. La version C# décrite dans ce guide reste la version livrée : la version Rust vit à côté d’elle, sans la remplacer, tant qu’elle n’en a pas repris toutes les fonctions.
+Depuis la version 2.0.0, MiniDébit est écrit en Rust, directement sur l’API Windows (crate [`windows`](https://crates.io/crates/windows)) avec un dessin GDI+, sans bibliothèque d’interface intermédiaire. Elle remplace la version C# / WinForms (1.2.8), dont elle reprend toutes les fonctions, les réglages (`%LOCALAPPDATA%\MiniDebit\settings.json`) et l’historique (`traffic.sqlite`, même format) : rien n’est à convertir. Le code C# reste consultable dans l’historique git du dépôt.
 
-![Widget de la version Rust](docs/widget-rust.png)
-
-La capture utilise des données de démonstration.
-
-La version Rust s’appuie directement sur l’API Windows (crate [`windows`](https://crates.io/crates/windows)) et dessine avec GDI+, sans bibliothèque d’interface intermédiaire. La mise en page est celle de la version C# ; les angles de la fenêtre sont lissés.
-
-| | Version C# 1.2.8 | Version Rust 2.0.0-alpha.5 |
+| | Version 1.2.8 (C#) | Version 2.0.0 (Rust) |
 |---|---|---|
-| Exécutable | `dist\MiniDebit.exe`, environ 52 Mo | `rust\dist\MiniDebitRust.exe`, environ 0,7 Mo |
+| Exécutable | environ 52 Mo | environ 0,8 Mo |
 | Mémoire privée | environ 21 Mio | environ 5 Mio |
 | Mémoire de travail | environ 78 Mio | environ 25 Mio |
 | Processeur | environ 1,4 % d’un cœur | environ 0,2 % d’un cœur |
 
-Ces valeurs viennent du diagnostic de 32 secondes (`--smoke-report`) lancé sur le même PC, avec le profil livré et une mesure par seconde ; les deux versions y recherchent l’IPv4 publique (la version Rust depuis la 2.0.0-alpha.5). Elles varient selon l’ordinateur et le trafic : sur six essais de la version Rust, le processeur est resté entre 0 et 0,3 % d’un cœur, sauf un essai à 1,3 % ; la version C# n’a été mesurée qu’une fois. Ces essais datent de la 2.0.0-alpha.1 ; trois essais de la 2.0.0-alpha.3, sans lecture de l’historique, donnent 3,4 à 3,5 Mio, 19,3 à 19,4 Mio et 0,05 à 0,7 % d’un cœur ; un essai de la 2.0.0-alpha.4 donne 3,5 Mio, 19,4 Mio et 0,2 % d’un cœur. Les valeurs du tableau sont celles d’un essai de la 2.0.0-alpha.5 : 5,0 Mio, 25,0 Mio et 0,1 % d’un cœur ; la recherche de l’IPv4 publique charge le composant HTTP de Windows, d’où la mémoire en hausse.
+Ces valeurs viennent du diagnostic de 32 secondes (`--smoke-report`) lancé sur le même PC, avec le profil livré et une mesure par seconde. Elles varient selon l’ordinateur et le trafic : la version 1.2.8 n’a été mesurée qu’une fois, et les essais de la version Rust ont donné entre 0 et 0,7 % d’un cœur, avec un essai isolé à 1,3 %.
 
-| | Fonctions |
-|---|---|
-| ✅ **Déjà reprises** | Mesure par carte (automatique, carte précise ou cumul), graphique réception / envoi avec maximum et moyenne, lissage des débits, apparence lue dans les réglages (thème, couleurs, polices, grille, cadre, bandeau compact, opacité), fenêtre des paramètres à six onglets avec aperçus, appliquée au widget dès l’enregistrement, bandeau au survol, déplacement avec accrochage aux bords, redimensionnement par le coin inférieur droit, icône de notification et menu, infobulle, instance unique, reprise du graphique et fenêtre Consommation depuis l’historique de la version C# (lecture seule), IPv4 publique, export du graphique en CSV, lancement avec Windows. |
-| ⏳ **Pas encore** | Enregistrement de l’historique SQLite : il viendra quand la version Rust remplacera la version C#. |
+Ce qui diffère de la version 1.2.8 :
 
-- Les deux versions peuvent fonctionner en même temps : chacune a sa propre instance unique et sa propre inscription au démarrage de Windows.
-- Les réglages de la version Rust sont dans `%LOCALAPPDATA%\MiniDebitRust\settings.json`, au même format que ceux de la version C#. Au premier lancement, elle reprend ceux de la version C# s’ils existent, sauf la position ; le fichier de la version C# est seulement lu, jamais modifié.
-- Le numéro de version figure en tête du menu contextuel, dans le titre de la fenêtre des paramètres et dans les propriétés de l’exécutable.
+- **IPv4 publique** : la version 1.2.8 liait sa requête à la carte mesurée ; la version 2 ne demande l’adresse que si la carte mesurée porte la route par défaut de Windows, et n’affiche rien sinon.
+- **Fenêtres** : les angles du widget et de la fenêtre Consommation sont lissés. La fenêtre des paramètres ne bloque pas le widget pendant qu’elle est ouverte, et garde l’échelle de l’écran où elle s’ouvre.
+- **Paramètres** : les champs numériques n’affichent pas de séparateur de milliers ; dans l’onglet Historique, le champ de durée reste actif quand l’enregistrement est décoché, et l’état affiché est celui de l’ouverture de la fenêtre.
+- **Reprise du graphique** : une lecture de l’historique encore en cours est abandonnée après « Remettre les compteurs à zéro ».
+- **Export CSV du graphique** : horodatage à la milliseconde.
+- **Dépendance** : SQLite et le composant HTTP sont ceux de Windows 10 / 11 ; l’exécutable ne démarre pas sur un Windows plus ancien.
 
-### Historique et reprise du graphique
+Avant le remplacement, il a été vérifié, sur des bases d’essai et sur une copie de la base réelle, que la version 1.2.8 relit et complète une base écrite par la version 2, et inversement, sans perte ni modification des mesures déjà présentes. Les versions 2.0.0-alpha.3 à alpha.5 ont été essayées en réel à côté de la version 1.2.8 sans défaut constaté.
 
-![Widget de la version Rust après une reprise du graphique](docs/widget-rust-reprise.png)
-
-La capture vient d’une base d’essai : les mesures reprises à gauche, avec une interruption de 40 secondes, puis les mesures faites depuis le lancement.
-
-**La version Rust lit l’historique de la version C#, sans jamais l’écrire.** Tant qu’elle ne remplace pas la version C#, elle n’enregistre aucune mesure : la base `%LOCALAPPDATA%\MiniDebit\traffic.sqlite` reste celle de la version C#, seule à y écrire.
-
-- Au lancement, après un changement de carte et quand la période affichée s’allonge, le graphique reprend dans cette base les mesures de la période affichée pour la carte mesurée, comme dans la version C# : lecture en arrière-plan, seules les mesures plus anciennes que la première mesure en mémoire sont ajoutées, la courbe est interrompue là où rien n’a été mesuré. « Remettre les compteurs à zéro » ne recharge rien.
-- La base est ouverte en lecture seule (`SQLITE_OPEN_READONLY`, `PRAGMA query_only`), avec un délai d’attente de 1,5 seconde si la version C# est en train d’écrire. Aucun fichier n’est créé, aucune conversion ni `VACUUM` n’est lancé. Les deux formats de base (1 et 2) sont lus. Base absente ou illisible : le widget démarre simplement sans reprise.
-- L’exécutable publié ne contient aucune instruction SQL d’écriture : le code qui crée et remplit une base n’existe que dans les tests, sur des bases jetables.
-- SQLite est celui de Windows (`winsqlite3.dll`), comme pour la version C# : rien n’est embarqué.
-- La reprise n’a de contenu récent que si la version C# enregistre l’historique pour la même carte ; la version Rust seule ne retrouve pas ses propres mesures après un relancement.
-
-### Consommation
-
-![Fenêtre Consommation de la version Rust](docs/usage-rust.png)
-
-La capture utilise des données de démonstration, les mêmes que celles de la version C#.
-
-**Clic droit → Consommation…**, ou <kbd>Ctrl</kbd> + <kbd>H</kbd> lorsque le widget est actif, ouvre la même fenêtre que dans la version C# : trois cartes (aujourd’hui, 7 et 30 derniers jours), quatre périodes (24 h, 7 j, 30 j, 90 j), barres empilées réception / envoi, détail au survol d’une barre, « Exporter CSV », touches <kbd>←</kbd> <kbd>→</kbd> <kbd>F5</kbd> <kbd>Échap</kbd>, déplacement par glisser, ouverture à côté du widget, une seule fenêtre à la fois. Elle suit le thème, les couleurs, la grille et le cadre du widget, y compris après un enregistrement des paramètres.
-
-- Les volumes viennent de la base de la version C#, lue en arrière-plan par la même connexion en lecture seule que la reprise du graphique ; ils sont actualisés toutes les 30 secondes. Sur une copie de la base réelle (environ 480 000 mesures sur 7 jours), les 33 requêtes de la vue 30 j ont pris 0,35 seconde.
-- Les heures et les jours sont ceux du calendrier local, changement d’heure compris ; les noms de jours et de mois sont ceux de la langue de Windows.
-
-Écarts avec la version C# :
-
-- Le sous-titre précise que l’historique est celui de la version C#, lu en lecture seule. La durée de conservation affichée et la mention « N J CONSERVÉS » des cartes viennent des réglages de la version C#, seule à enregistrer, et non de ceux de la version Rust.
-- Les angles de la fenêtre sont lissés, comme ceux du widget.
-- Une base absente donne une fenêtre vide (« Aucune mesure enregistrée sur cette période »), sans créer de fichier.
-
-### Fenêtre des paramètres
-
-![Fenêtre des paramètres de la version Rust, onglet Général](docs/settings-rust.png)
-
-Elle s’ouvre comme dans la version C# : roue dentée du bandeau, double-clic sur le widget, <kbd>Ctrl</kbd> + <kbd>,</kbd> ou « Paramètres… » dans le menu. Elle reprend les six onglets (Général, Graphique, Débits, Historique, Cadre, Texte Max), leurs aperçus sur données d’exemple et les boutons « Rétablir… ». « Enregistrer » applique les réglages au widget sans le relancer et les écrit dans `settings.json` ; « Annuler » ne change rien.
-
-Écarts avec la version C# :
-
-- « Lancer MiniDébit avec Windows » inscrit `MiniDebitRust.exe` sous le nom `MiniDebitRust` dans la clé `Run` de l’utilisateur : l’inscription `MiniDebit` de la version C# n’est ni lue ni modifiée. Comme en C#, la case reflète le registre : elle n’est cochée que si l’inscription désigne cet exécutable et n’est pas désactivée dans les réglages de démarrage de Windows.
-- « Afficher l’IPv4 publique » : l’adresse est demandée à ipify en HTTPS par le composant HTTP de Windows, toutes les 10 minutes (1 minute après un échec), sans mandataire ni redirection, puis affichée après le nom de la carte dans le bandeau et l’infobulle. La version C# lie sa requête à la carte mesurée ; la version Rust ne le peut pas : elle ne demande donc l’adresse que si la carte mesurée porte la route par défaut de Windows, et n’affiche rien sinon (par exemple une carte physique mesurée pendant qu’un VPN est actif).
-- Onglet Historique : il indique que la version Rust lit l’historique de la version C# sans l’écrire, et affiche le chemin de la base lue. Les deux réglages (conserver chaque mesure, durée de conservation) sont mémorisés mais sans effet tant que la version Rust n’enregistre pas elle-même ; l’état de l’enregistrement n’est pas affiché.
-
-  ![Fenêtre des paramètres de la version Rust, onglet Historique](docs/settings-history-rust.png)
-
-- Les champs numériques n’affichent pas de séparateur de milliers (`1000` au lieu de `1 000`).
-- La fenêtre ne bloque pas le widget pendant qu’elle est ouverte ; une seconde demande ramène la fenêtre déjà ouverte.
-- Elle garde l’échelle de l’écran où elle s’ouvre : la déplacer vers un écran réglé à une autre échelle ne la redimensionne pas.
-
-Les tests et le diagnostic vérifient les calculs, la lecture réelle des cartes Windows, le rendu, l’affichage du bandeau au survol, l’accrochage aux bords et l’instance unique. Pour la fenêtre des paramètres, ils vérifient les six onglets sur capture (réglages par défaut et réglages d’essai en thème sombre) et, par les messages qu’émettraient les contrôles : l’ouverture à côté du widget, l’enregistrement appliqué au widget, l’annulation, les touches <kbd>Entrée</kbd> et <kbd>Échap</kbd>, une saisie illisible ou hors limites et le bouton « Rétablir le cadre par défaut ». Pour l’historique, ils vérifient sur des bases jetables aux formats 1 et 2 : la lecture filtrée sur la carte, le refus de toute écriture par la connexion, la base absente ou illisible, la lecture pendant une écriture en cours, puis avec l’exécutable publié la reprise au lancement (sur capture), à l’allongement de la période et au changement de carte, l’absence de reprise après une remise à zéro, et le fait que la base lue reste identique à l’octet près ; le même essai passe sur une copie de la base réelle. Pour la fenêtre Consommation, ils vérifient le découpage en heures et en jours (changement d’heure compris), les totaux lus dans les deux formats de base, l’échelle, le fichier CSV, les quatre périodes sur capture (données de démonstration, thème sombre, bases jetables, copie de la base réelle) et, par les messages qu’émettraient la souris et le clavier : l’ouverture à côté du widget, la fenêtre unique, le changement de période au clavier et au clic, le survol d’une barre, <kbd>F5</kbd> et <kbd>Échap</kbd>. Pour les fonctions de la 2.0.0-alpha.5, ils vérifient le filtrage des adresses (privées, locales ou mal formées refusées), le rythme des requêtes, une requête réelle à ipify pendant la mesure de 32 secondes, l’inscription au démarrage sur des clés de registre jetables (inscription, retrait, copie rangée ailleurs, désactivation dans Windows), le contenu du CSV du graphique, et le fait qu’un diagnostic ne touche pas à la vraie clé `Run`. Les essais réels des 2.0.0-alpha.3 et alpha.4 (widget, paramètres, reprise du graphique, fenêtre Consommation à côté de la version C#) n’ont révélé aucun défaut. Restent à confirmer à l’usage : les écrans réglés à plus de 100 %, la case « Lancer MiniDébit avec Windows » cochée dans la vraie fenêtre puis un vrai démarrage de Windows, l’IPv4 publique dans le bandeau et son absence quand la carte mesurée ne porte pas la route par défaut, et la boîte d’enregistrement des deux exports CSV.
-
-Pour compiler, tester et publier, avec la chaîne Rust `x86_64-pc-windows-msvc` :
-
-```powershell
-.\rust\build.ps1 -Test
-```
-
-Le script lance les tests puis publie l’exécutable unique `rust\dist\MiniDebitRust.exe`. Il est autonome : il ne dépend ni du runtime .NET ni du redistribuable Visual C++. Le dossier `dist` de la version C# n’est pas touché. `scripts\verifier-rust.ps1` contrôle ensuite l’exécutable publié en mode diagnostic, sans écrire aucun réglage : contrôle interne du câblage, fenêtre des paramètres comprise (`--self-check`), captures du widget (`--capture`, `--capture-hover`, `--demo-chart`), captures des six onglets des paramètres (`--capture-settings`, `--capture-graph-settings`, `--capture-rate-settings`, `--capture-history-settings`, `--capture-frame-settings`, `--capture-max-settings`) captures de la fenêtre Consommation (`--capture-usage chemin.png`, `--usage-view day|week|month|quarter`, données de démonstration ou base donnée par `--history-db`), mesure réelle (`--smoke-report`) et reprise du graphique depuis des bases d’essai créées par `scripts\base-essai-rust.py`. Un diagnostic n’interroge ipify que pour `--smoke-report`, dont le rapport `smoke.json` contient alors l’adresse publique (dossier `resultats`, ignoré par git). Un diagnostic ne lit jamais l’historique réel : il ne lit que la base donnée par `--history-db chemin.sqlite`, toujours en lecture seule. Avec `-CopieBaseReelle`, le script ajoute un essai sur une copie de la base réelle, faite par l’API de sauvegarde de SQLite puis supprimée. Comme pour la version C#, `--diagnostic-settings chemin.json` et `--compact` permettent d’essayer d’autres réglages.
+Restent à confirmer à l’usage : l’enregistrement sur plusieurs jours avec sa purge quotidienne, la case « Lancer MiniDébit avec Windows » suivie d’un vrai démarrage de Windows, la conversion d’une vraie base à l’ancien format (essayée seulement sur une base d’essai) et les écrans réglés à plus de 100 %.

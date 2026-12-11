@@ -21,7 +21,7 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 "#;
 
 fn main() {
-    const ICON: &str = "../Bandwidth/Assets/MiniDebit.ico";
+    const ICON: &str = "assets/MiniDebit.ico";
     println!("cargo:rerun-if-changed={ICON}");
     println!("cargo:rerun-if-changed=build.rs");
     let mut resources = winresource::WindowsResource::new();

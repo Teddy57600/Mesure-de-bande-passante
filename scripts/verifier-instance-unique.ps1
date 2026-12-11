@@ -1,7 +1,14 @@
 # Checks the published executable: it starts, and a second launch re-shows the
 # running widget instead of starting another process. Uses the real user settings.
-# Works for the C# executable (default) and for the Rust one: -Exe rust\dist\MiniDebitRust.exe
-param([string]$Exe = (Join-Path $PSScriptRoot '..\dist\MiniDebit.exe'))
+# Without -DataDir it runs on the real user data: only do that knowingly.
+# -DataDir <folder>: trial data folder (settings and history there, separate single-instance names);
+# required to check an executable without touching the real user data.
+param([string]$Exe = (Join-Path $PSScriptRoot '..\dist\MiniDebit.exe'), [string]$DataDir)
+$launch = @{ FilePath = $Exe; PassThru = $true }
+if ($DataDir) {
+    New-Item -ItemType Directory -Path $DataDir -Force | Out-Null
+    $launch.ArgumentList = @('--data-dir', "`"$((Resolve-Path $DataDir).Path)`"")
+}
 $ErrorActionPreference = 'Stop'
 $name = [IO.Path]::GetFileNameWithoutExtension($Exe)
 if (Get-Process $name -ErrorAction SilentlyContinue) { throw "$name is already running: close it first." }
@@ -25,7 +32,7 @@ public static IntPtr Find(uint pid) {
 }
 '@
 $native = [MiniDebitCheck.Native]
-$first = Start-Process $Exe -PassThru
+$first = Start-Process @launch
 Start-Sleep 6
 if ($first.HasExited) { throw "The executable exited at startup (code $($first.ExitCode))." }
 $window = $native::Find($first.Id)
@@ -35,7 +42,7 @@ try {
     "Started: yes; widget visible at startup: $($native::IsWindowVisible($window))"
     $native::ShowWindow($window, 0) | Out-Null
     Start-Sleep 1
-    $second = Start-Process $Exe -PassThru
+    $second = Start-Process @launch
     Start-Sleep 4
     $count = @(Get-Process $name).Count
     $visible = $native::IsWindowVisible($window)

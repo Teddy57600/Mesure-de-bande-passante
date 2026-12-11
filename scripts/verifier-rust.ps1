@@ -1,6 +1,6 @@
-# Vérifie l'exécutable Rust publié (rust\dist\MiniDebitRust.exe) en mode diagnostic : il tourne
-# à côté du widget de l'utilisateur, sans instance unique, sans icône de notification, et
-# n'écrit aucun réglage. Résultats dans resultats\rust :
+# Vérifie l'exécutable publié (dist\MiniDebit.exe) en mode diagnostic : il tourne
+# à côté du widget de l'utilisateur, sans instance unique, sans icône de notification, n'écrit
+# aucun réglage et n'ouvre jamais la base réelle : seulement les bases données par --history-db. Résultats dans resultats\rust :
 #   controle-interne.json   câblage souris / clavier / accrochage, puis fenêtre des paramètres :
 #                           enregistrer, annuler, saisies invalides (messages envoyés aux fenêtres)
 #   widget-apres-parametres.png   widget après l'enregistrement fait par le contrôle interne
@@ -12,19 +12,22 @@
 #   reglages-sombre.json, widget-sombre.png, parametres-sombre-*.png   réglages d'essai relus par l'exécutable
 #   smoke.json, widget-reel.png   mesure réelle de 32 s : carte, volumes, mémoire, processeur, IPv4 publique
 #                           (smoke.json contient cette adresse : ne pas le diffuser)
-#   reprise-format2.*, reprise-format1.*   reprise du graphique depuis une base jetable (créée par
-#                           scripts\base-essai-rust.py) : rapport, capture du widget ; la base doit
-#                           rester identique à l'octet près
+#   consommation-format*.png   fenêtre Consommation lisant une base jetable (créée par
+#                           scripts\base-essai-rust.py) : lecture pure, base identique à l'octet près
+#   reprise-format2.*, reprise-format1.*   widget lancé 32 s sur cette base : reprise du graphique,
+#                           conversion du format 1, enregistrement ; les mesures déjà présentes
+#                           doivent rester intactes
 #   reprise-controle.json   contrôle interne avec la base jetable : reprise au lancement, à l'allongement
 #                           de la période, au changement de carte ; aucune après une remise à zéro
+#   ecriture-nouvelle.json  base créée par le widget lancé 32 s sur un dossier vide
 #   reglages-reprise.json   réglages de ces essais : période de 5 min
-#   reprise-copie.*         avec -CopieBaseReelle seulement : même essai sur une copie de la base
-#                           réelle de la version C#, faite par l'API de sauvegarde SQLite, supprimée ensuite
-# Sans -CopieBaseReelle, l'historique réel n'est jamais ouvert : un diagnostic ne lit que la base
-# donnée par --history-db.
-# L'instance unique se vérifie à part : scripts\verifier-instance-unique.ps1 -Exe rust\dist\MiniDebitRust.exe
+#   consommation-copie.*, reprise-copie.*   avec -CopieBaseReelle seulement : mêmes essais sur une copie
+#                           de la base réelle, faite par l'API de sauvegarde SQLite, supprimée ensuite
+# Sans -CopieBaseReelle, l'historique réel n'est jamais ouvert.
+# L'instance unique se vérifie à part, sur un dossier de données d'essai :
+#   scripts\verifier-instance-unique.ps1 -DataDir <dossier jetable>
 param(
-    [string]$Exe = (Join-Path $PSScriptRoot '..\rust\dist\MiniDebitRust.exe'),
+    [string]$Exe = (Join-Path $PSScriptRoot '..\dist\MiniDebit.exe'),
     [switch]$SansMesure,
     [switch]$CopieBaseReelle
 )
@@ -112,19 +115,23 @@ if (-not $SansMesure) {
     } else { "IPv4 publique : non obtenue — $($smoke.ExternalIpv4Error)" }
 }
 
-# L'exécutable ne contient aucune instruction SQL d'écriture : seulement la requête de lecture.
-$binary = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($program))
-if (-not $binary.Contains('SELECT timestamp_utc_ms')) { throw "Requête de lecture introuvable dans l'exécutable." }
-$writes = @('INSERT ', 'UPDATE ', 'DELETE ', 'CREATE TABLE', 'CREATE INDEX', 'CREATE VIEW', 'DROP ', 'VACUUM', 'ALTER ', 'journal_mode') |
-    Where-Object { $binary.Contains($_) }
-if ($writes.Count -gt 0) { throw "Instruction d'écriture SQL dans l'exécutable : $($writes -join ', ')" }
-"Exécutable : aucune instruction SQL d'écriture, seulement la requête de lecture."
-
-# Reprise du graphique : l'exécutable lit une base donnée par --history-db, sans la modifier.
+# Historique : l'exécutable lit et écrit la base donnée par --history-db, jamais la base réelle.
 function Get-FolderState([string]$Folder) {
     Get-ChildItem $Folder | Sort-Object Name | ForEach-Object { "$($_.Name)|$($_.Length)|$($_.LastWriteTimeUtc.Ticks)|$((Get-FileHash $_.FullName).Hash)" }
 }
-# Fenêtre Consommation lisant une base : renvoie le nombre de mesures lues sur la période.
+# Empreinte des mesures d'une base : nombre, plus grand identifiant, SHA-256, format, sessions.
+function Get-Rows([string]$Database, [long]$UpTo = [long]::MaxValue / 4, [long]$Since = 0) {
+    $parts = (& $python -I $maker etat $Database --jusqua $UpTo --depuis $Since) -split ' '
+    if ($LASTEXITCODE -or $parts.Count -ne 5) { throw "Base illisible : $Database" }
+    [pscustomobject]@{ Count = [long]$parts[0]; MaxId = [long]$parts[1]; Hash = $parts[2]; Format = [int]$parts[3]; Sessions = [int]$parts[4] }
+}
+# Après un essai qui écrit : les mesures déjà présentes n'ont été ni perdues ni modifiées.
+function Assert-RowsKept([string]$Name, [string]$Database, $Before, [long]$Since = 0) {
+    $kept = Get-Rows $Database $Before.MaxId $Since
+    if ($kept.Count -ne $Before.Count -or $kept.Hash -ne $Before.Hash) { throw "$Name : des mesures existantes ont été perdues ou modifiées ($($kept.Count) sur $($Before.Count))." }
+    (Get-Rows $Database).Count - (Get-Rows $Database $Before.MaxId).Count
+}
+# Fenêtre Consommation lisant une base, seule : lecture pure, le dossier doit rester identique à l'octet.
 function Test-Usage([string]$Name, [string]$Database, [string]$View) {
     $folder = Split-Path $Database
     $before = Get-FolderState $folder
@@ -137,21 +144,23 @@ function Test-Usage([string]$Name, [string]$Database, [string]$View) {
     if ($note -notmatch ', (\d+) samples, .* error: none') { throw "$Name : lecture en échec ($note)." }
     [int]$Matches[1]
 }
-function Test-Restore([string]$Name, [string]$Database, [int]$Expected) {
-    $folder = Split-Path $Database
-    $before = Get-FolderState $folder
+# Widget lancé 32 s sur une base : reprise du graphique au lancement, puis enregistrement des mesures.
+function Test-Restore([string]$Name, [string]$Database, [int]$Expected, [long]$Since = 0) {
+    $before = Get-Rows $Database ([long]::MaxValue / 4) $Since
     $report = "$results\$Name.json"; $image = "$results\$Name.png"
     Remove-Item $report, $image -ErrorAction SilentlyContinue
     Invoke-Diagnostic @('--smoke-report', "`"$report`"", '--capture', "`"$image`"", '--history-db', "`"$Database`"",
         '--diagnostic-settings', "`"$period`"") 50
     Test-Capture $image
-    $after = Get-FolderState $folder
-    if (Compare-Object $before $after) { throw "$Name : la base ou son dossier a changé pendant la lecture." }
     $read = Get-Content $report -Raw | ConvertFrom-Json
     if (-not $read.HistoryRead) { throw "$Name : l'historique n'a pas été lu." }
     if ($Expected -ge 0 -and $read.RestoredSamples -ne $Expected) { throw "$Name : $($read.RestoredSamples) mesures reprises au lieu de $Expected." }
-    "$Name : $($read.RestoredSamples) mesures reprises, base inchangée (taille, date, SHA-256) ; capture $image"
-    $read.RestoredSamples
+    if ($read.StorageStatus -notmatch 'mesures enregistrées' -or $read.DroppedSamples -ne 0) { throw "$Name : enregistrement en échec ($($read.StorageStatus))." }
+    $added = Assert-RowsKept $Name $Database $before $Since
+    # Une mesure par seconde pendant 32 s ; la première, sans durée, n'est pas enregistrée.
+    if ($added -lt 25 -or $added -gt 40) { throw "$Name : $added mesures ajoutées au lieu d'une trentaine." }
+    if ((Get-Rows $Database).Format -ne 2) { throw "$Name : la base n'est pas au format 2 après l'essai." }
+    "$Name : $($read.RestoredSamples) mesures reprises, $added enregistrées, $($before.Count) mesures existantes intactes ; capture $image"
 }
 # La base d'essai couvre 280 s : la période affichée est portée à 5 min pour la reprendre en entier.
 $period = "$results\reglages-reprise.json"
@@ -167,44 +176,50 @@ try {
         $database = "$folder\traffic.sqlite"
         $rows = [int](& $python -I $maker creer $database --cartes $cards --format $format)
         if ($LASTEXITCODE -or $rows -le 0) { throw "Base d'essai au format $format non créée." }
-        Test-Restore "reprise-format$format" $database $rows | Select-Object -First 1
-        # Consommation sur la même base : toutes les cartes sont additionnées, carte étrangère comprise.
+        # Consommation d'abord, en lecture pure : toutes les cartes sont additionnées, carte étrangère comprise.
         $read = Test-Usage "consommation-format$format" $database 'day'
         $expected = $rows * @($cards -split ',').Count + 276
         if ($read -ne $expected) { throw "consommation-format$format : $read mesures lues au lieu de $expected." }
-        "consommation-format$format : $read mesures lues sur 24 h, base inchangée ; capture $results\consommation-format$format.png"
+        "consommation-format$format : $read mesures lues sur 24 h, base inchangée à l'octet ; capture $results\consommation-format$format.png"
+        # Puis le widget : il reprend le graphique, convertit la base au format 2 s'il le faut, et enregistre.
+        Test-Restore "reprise-format$format" $database $rows
         if ($format -eq 2) {
             # Contrôle interne avec cette base : reprise au lancement, à l'allongement de la période, au
             # changement de carte ; pas de reprise sans changement ni après une remise à zéro.
-            $state = Get-FolderState $folder
+            $before = Get-Rows $database
             Invoke-Diagnostic @('--self-check', "`"$results\reprise-controle.json`"", '--history-db', "`"$database`"",
                 '--diagnostic-settings', "`"$period`"") 25
             $check = Get-Content "$results\reprise-controle.json" -Raw | ConvertFrom-Json
             $failed = @($check.PSObject.Properties | Where-Object { -not $_.Value } | ForEach-Object Name)
             if ($failed.Count -gt 0 -or $null -eq $check.RestoredOnLongerPeriod) { throw "Contrôle de la reprise en échec : $($failed -join ', ')" }
-            if (Compare-Object $state (Get-FolderState $folder)) { throw 'Contrôle de la reprise : la base ou son dossier a changé.' }
-            "Contrôle de la reprise : $(@($check.PSObject.Properties).Count - 1) points vérifiés, dont 7 propres à la reprise ; Consommation y lit la base ; base inchangée."
+            Assert-RowsKept 'Contrôle de la reprise' $database $before | Out-Null
+            "Contrôle de la reprise : $(@($check.PSObject.Properties).Count - 1) points vérifiés, dont 7 propres à la reprise ; mesures existantes intactes."
         }
     }
-    # Sans base donnée, un diagnostic ne lit aucun historique.
-    if (-not $SansMesure -and ($smoke.HistoryRead -or $smoke.RestoredSamples -ne 0)) { throw 'Un diagnostic sans --history-db a lu un historique.' }
-    # Base absente : le widget démarre sans reprise et ne crée aucun fichier.
-    $empty = "$work\absente"
-    New-Item -ItemType Directory -Path $empty -Force | Out-Null
-    Invoke-Diagnostic @('--capture', "`"$results\reprise-absente.png`"", '--history-db', "`"$empty\traffic.sqlite`"") 25
-    if (Get-ChildItem $empty) { throw 'Une base absente a été créée.' }
-    Invoke-Diagnostic @('--capture-usage', "`"$results\consommation-absente.png`"", '--history-db', "`"$empty\traffic.sqlite`"") 25
-    if (Get-ChildItem $empty) { throw 'Une base absente a été créée par la fenêtre Consommation.' }
-    'Base absente : démarrage sans reprise, fenêtre Consommation vide, aucun fichier créé.'
+    # Sans base donnée, un diagnostic ne lit ni n'enregistre aucun historique.
+    if (-not $SansMesure -and ($smoke.HistoryRead -or $smoke.RestoredSamples -ne 0 -or $smoke.StoredSamples -ne 0)) { throw 'Un diagnostic sans --history-db a utilisé un historique.' }
+    # Base absente : Consommation ne crée rien ; le widget, lui, crée la base et y enregistre.
+    $new = "$work\nouvelle"
+    New-Item -ItemType Directory -Path $new -Force | Out-Null
+    Invoke-Diagnostic @('--capture-usage', "`"$results\consommation-absente.png`"", '--history-db', "`"$new\traffic.sqlite`"") 25
+    if (Get-ChildItem $new) { throw 'Une base absente a été créée par la fenêtre Consommation.' }
+    $report = "$results\ecriture-nouvelle.json"
+    Invoke-Diagnostic @('--smoke-report', "`"$report`"", '--history-db', "`"$new\traffic.sqlite`"") 50
+    $written = Get-Rows "$new\traffic.sqlite"
+    if ($written.Count -lt 25 -or $written.Format -ne 2 -or $written.Sessions -ne 1) { throw "Base neuve : $($written.Count) mesures, format $($written.Format)." }
+    "Base neuve : créée au format 2, $($written.Count) mesures enregistrées en 32 s (une session)."
     if ($CopieBaseReelle) {
         $folder = "$work\copie"
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
         & $python -I $maker copier "$folder\traffic.sqlite" | Out-Null
         if ($LASTEXITCODE) { throw 'Copie de la base réelle impossible.' }
-        Test-Restore 'reprise-copie' "$folder\traffic.sqlite" -1 | Select-Object -First 1
         $read = Test-Usage 'consommation-copie' "$folder\traffic.sqlite" 'month'
-        "consommation-copie : $read mesures lues sur 30 j ($((Get-Content "$results\consommation-copie.png.txt" -Raw) -replace '^.*samples, ', '')), copie inchangée."
+        "consommation-copie : $read mesures lues sur 30 j ($((Get-Content "$results\consommation-copie.png.txt" -Raw) -replace '^.*samples, ', '')), copie inchangée à l'octet."
+        # Le widget écrit dans la copie : sa purge retire ce qui dépasse 7 jours, d'où la comparaison
+        # limitée aux mesures de moins de 6 jours.
+        $since = [DateTimeOffset]::UtcNow.AddDays(-6).ToUnixTimeMilliseconds()
+        Test-Restore 'reprise-copie' "$folder\traffic.sqlite" -1 $since
     }
 }
 finally { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
-'Vérification de la version Rust : réussie.'
+'Vérification de MiniDébit : réussie.'

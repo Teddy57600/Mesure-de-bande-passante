@@ -1,13 +1,18 @@
-//! Historique SQLite de la version C# (`traffic.sqlite`, formats 1 et 2) : lecture seule, pour
-//! reprendre le graphique. Tant que la version Rust ne remplace pas la version C#, elle n'écrit
-//! jamais dans ce fichier : la connexion est ouverte en lecture seule, et le code qui crée ou
-//! remplit une base n'est compilé que pour les tests, sur des bases jetables.
+//! Historique SQLite (`traffic.sqlite`), au même format que la version C# (`SqliteHistory.cs`).
+//! Lecture : connexion en lecture seule, pour la reprise du graphique et la fenêtre Consommation.
+//! Écriture : un fil dédié reçoit les mesures par une file bornée et les écrit par lots ; le
+//! minuteur du widget n'attend jamais la base.
 //!
 //! SQLite est celui de Windows (`winsqlite3.dll`), comme pour la version C# : rien n'est embarqué.
 
 use crate::monitor::Sample;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 #[link(name = "winsqlite3", kind = "raw-dylib")]
 unsafe extern "C" {
@@ -17,6 +22,7 @@ unsafe extern "C" {
     fn sqlite3_exec(db: *mut c_void, sql: *const c_char, callback: *const c_void, context: *mut c_void, error: *mut *mut c_char) -> c_int;
     fn sqlite3_prepare_v2(db: *mut c_void, sql: *const c_char, length: c_int, statement: *mut *mut c_void, tail: *mut *const c_char) -> c_int;
     fn sqlite3_bind_int64(statement: *mut c_void, index: c_int, value: i64) -> c_int;
+    fn sqlite3_bind_double(statement: *mut c_void, index: c_int, value: f64) -> c_int;
     fn sqlite3_bind_text(statement: *mut c_void, index: c_int, value: *const c_char, length: c_int, destructor: isize) -> c_int;
     fn sqlite3_step(statement: *mut c_void) -> c_int;
     fn sqlite3_finalize(statement: *mut c_void) -> c_int;
@@ -27,7 +33,6 @@ unsafe extern "C" {
 }
 
 const OPEN_READONLY: c_int = 0x1;
-#[cfg(test)]
 const OPEN_READWRITE_CREATE: c_int = 0x2 | 0x4;
 /// Chaque connexion appartient à un seul fil.
 const OPEN_NOMUTEX: c_int = 0x8000;
@@ -191,6 +196,312 @@ impl Drop for Database {
         if !self.handle.is_null() {
             unsafe { sqlite3_close_v2(self.handle) };
         }
+    }
+}
+
+/// Valeur liée à un paramètre d'une requête.
+enum Bind<'a> {
+    Integer(i64),
+    Real(f64),
+    Text(&'a str),
+}
+
+impl Database {
+    /// Exécute une requête à paramètres ; renvoie l'entier de la première ligne, s'il y en a une.
+    fn run(&self, sql: &CStr, binds: &[Bind]) -> Result<Option<i64>, String> {
+        let mut statement = std::ptr::null_mut();
+        self.check(unsafe { sqlite3_prepare_v2(self.handle, sql.as_ptr(), -1, &mut statement, std::ptr::null_mut()) })?;
+        let result = (|| unsafe {
+            for (index, bind) in binds.iter().enumerate() {
+                let index = index as c_int + 1;
+                self.check(match bind {
+                    Bind::Integer(value) => sqlite3_bind_int64(statement, index, *value),
+                    Bind::Real(value) => sqlite3_bind_double(statement, index, *value),
+                    Bind::Text(value) => {
+                        let text = CString::new(*value).map_err(|_| "texte illisible")?;
+                        sqlite3_bind_text(statement, index, text.as_ptr(), -1, TRANSIENT)
+                    }
+                })?;
+            }
+            match sqlite3_step(statement) {
+                ROW => Ok(Some(sqlite3_column_int64(statement, 0))),
+                DONE => Ok(None),
+                error => self.check(error).map(|_| None),
+            }
+        })();
+        unsafe { sqlite3_finalize(statement) };
+        result
+    }
+}
+
+// Format 2 : les textes de session et de carte sont rangés une fois dans « sources » au lieu de
+// chaque ligne, les octets sont entiers et les débits calculés. La vue « measurements » garde les
+// noms de colonnes du format 1 pour les requêtes existantes.
+const TABLES: &str = "
+    CREATE TABLE IF NOT EXISTS sources (id INTEGER PRIMARY KEY, session_id TEXT NOT NULL, adapter_id TEXT NOT NULL,
+        adapter_name TEXT NOT NULL, interval_ms INTEGER NOT NULL, UNIQUE(session_id, adapter_id, adapter_name, interval_ms));
+    CREATE TABLE IF NOT EXISTS samples (id INTEGER PRIMARY KEY, timestamp_utc_ms INTEGER NOT NULL, source_id INTEGER NOT NULL,
+        elapsed_seconds REAL NOT NULL, received_bytes INTEGER NOT NULL, sent_bytes INTEGER NOT NULL);";
+const MIGRATE_VERSION_1: &str = "
+    INSERT INTO sources(session_id, adapter_id, adapter_name, interval_ms)
+        SELECT DISTINCT session_id, adapter_id, adapter_name, interval_ms FROM measurements;
+    INSERT INTO samples(id, timestamp_utc_ms, source_id, elapsed_seconds, received_bytes, sent_bytes)
+        SELECT m.id, m.timestamp_utc_ms, s.id, m.elapsed_seconds, CAST(round(m.received_bytes) AS INTEGER), CAST(round(m.sent_bytes) AS INTEGER)
+        FROM measurements m JOIN sources s ON s.session_id = m.session_id AND s.adapter_id = m.adapter_id
+            AND s.adapter_name = m.adapter_name AND s.interval_ms = m.interval_ms ORDER BY m.id;
+    DROP TABLE measurements;";
+const INDEX_AND_VIEW: &str = "
+    CREATE INDEX IF NOT EXISTS samples_time ON samples(timestamp_utc_ms);
+    CREATE VIEW IF NOT EXISTS measurements AS SELECT m.id, m.timestamp_utc_ms, s.session_id, s.adapter_id, s.adapter_name, s.interval_ms,
+        m.elapsed_seconds, CAST(m.received_bytes AS REAL) AS received_bytes, CAST(m.sent_bytes AS REAL) AS sent_bytes,
+        m.received_bytes / m.elapsed_seconds AS down_bytes_per_second, m.sent_bytes / m.elapsed_seconds AS up_bytes_per_second
+        FROM samples m JOIN sources s ON s.id = m.source_id;
+    PRAGMA user_version=2;";
+
+/// Une mesure à enregistrer, avec la carte et le délai de mesure du moment.
+pub struct HistoryRow {
+    pub sample: Sample,
+    pub adapter_id: String,
+    pub adapter_name: String,
+    pub interval_ms: i32,
+}
+
+/// Connexion d'écriture : crée la base, convertit une base au format 1, insère et purge.
+pub struct Writer {
+    database: Database,
+    session: String,
+    /// Identifiants déjà lus dans « sources » : (carte, nom, délai) → id.
+    sources: HashMap<(String, String, i32), i64>,
+}
+
+impl Writer {
+    pub fn open(path: &Path, session: &str) -> Result<Writer, String> {
+        if let Some(folder) = path.parent() {
+            std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+        }
+        let database = Database::open(path, OPEN_READWRITE_CREATE)?;
+        database.execute("PRAGMA journal_mode=TRUNCATE; PRAGMA synchronous=FULL; PRAGMA cache_size=-256; PRAGMA mmap_size=0; PRAGMA journal_size_limit=0; PRAGMA temp_store=FILE;")?;
+        // Le vidage incrémental laisse le fichier rétrécir après une purge ; il se choisit avant la première table.
+        if database.count(c"SELECT COUNT(*) FROM sqlite_master")? == 0 {
+            database.execute("PRAGMA auto_vacuum=INCREMENTAL;")?;
+        }
+        let version1 = database.count(c"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='measurements'")? > 0;
+        let mut writer = Writer { database, session: session.to_string(), sources: HashMap::new() };
+        let schema = format!("{TABLES}{}{INDEX_AND_VIEW}", if version1 { MIGRATE_VERSION_1 } else { "" });
+        writer.transaction(|writer| writer.database.execute(&schema))?;
+        // Réécriture unique après la conversion : rend la place de l'ancienne table et active le vidage incrémental.
+        if version1 {
+            writer.database.execute("PRAGMA auto_vacuum=INCREMENTAL; VACUUM;")?;
+        }
+        Ok(writer)
+    }
+
+    fn transaction(&mut self, work: impl FnOnce(&mut Writer) -> Result<(), String>) -> Result<(), String> {
+        self.database.execute("BEGIN IMMEDIATE;")?;
+        let result = work(self).and_then(|_| self.database.execute("COMMIT;"));
+        if result.is_err() {
+            // Des identifiants de source lus dans une transaction annulée peuvent ne plus exister.
+            self.sources.clear();
+            let _ = self.database.execute("ROLLBACK;");
+        }
+        result
+    }
+
+    pub fn insert(&mut self, rows: &[HistoryRow]) -> Result<(), String> {
+        self.transaction(|writer| {
+            for row in rows {
+                let source = writer.source_id(row)?;
+                writer.database.run(
+                    c"INSERT INTO samples(timestamp_utc_ms,source_id,elapsed_seconds,received_bytes,sent_bytes) VALUES (?,?,?,?,?)",
+                    &[
+                        Bind::Integer((row.sample.time * 1000.0).floor() as i64),
+                        Bind::Integer(source),
+                        Bind::Real(row.sample.elapsed),
+                        Bind::Integer(row.sample.received.round() as i64),
+                        Bind::Integer(row.sample.sent.round() as i64),
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    fn source_id(&mut self, row: &HistoryRow) -> Result<i64, String> {
+        let key = (row.adapter_id.clone(), row.adapter_name.clone(), row.interval_ms);
+        if let Some(id) = self.sources.get(&key) {
+            return Ok(*id);
+        }
+        let binds = [Bind::Text(&self.session), Bind::Text(&row.adapter_id), Bind::Text(&row.adapter_name), Bind::Integer(row.interval_ms as i64)];
+        self.database.run(c"INSERT OR IGNORE INTO sources(session_id,adapter_id,adapter_name,interval_ms) VALUES (?,?,?,?)", &binds)?;
+        let id = self
+            .database
+            .run(c"SELECT id FROM sources WHERE session_id=? AND adapter_id=? AND adapter_name=? AND interval_ms=?", &binds)?
+            .ok_or("SQLite : source de mesure invalide.")?;
+        self.sources.insert(key, id);
+        Ok(id)
+    }
+
+    /// Retire les mesures antérieures à `cutoff_ms`, oublie les sources restées sans mesure,
+    /// puis rend au système de fichiers les pages libérées.
+    pub fn prune(&mut self, cutoff_ms: i64) -> Result<(), String> {
+        self.database.run(c"DELETE FROM samples WHERE timestamp_utc_ms < ?", &[Bind::Integer(cutoff_ms)])?;
+        self.sources.clear();
+        self.database.execute("DELETE FROM sources WHERE id NOT IN (SELECT source_id FROM samples); PRAGMA incremental_vacuum;")
+    }
+}
+
+#[derive(Default)]
+struct Shared {
+    stored: AtomicU64,
+    dropped: AtomicU64,
+    retention_days: AtomicI32,
+    failed: AtomicBool,
+    error: Mutex<Option<String>>,
+}
+
+/// Enregistreur : le fil d'interface ne fait que déposer les mesures dans une file bornée ;
+/// tous les appels à la base appartiennent à un seul fil.
+pub struct Recorder {
+    path: PathBuf,
+    flush: Duration,
+    enabled: bool,
+    sender: Option<SyncSender<HistoryRow>>,
+    /// Signalé quand le fil d'écriture a terminé.
+    done: Option<Receiver<()>>,
+    shared: Arc<Shared>,
+}
+
+/// Nombre entier avec les milliers séparés par une espace fine insécable, comme « N0 » en français.
+fn grouped(value: u64) -> String {
+    let digits = value.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index) % 3 == 0 {
+            text.push('\u{202F}');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+impl Recorder {
+    /// `flush` : délai entre deux écritures groupées (30 secondes en usage normal).
+    pub fn new(path: PathBuf, flush: Duration) -> Recorder {
+        Recorder { path, flush, enabled: false, sender: None, done: None, shared: Arc::new(Shared::default()) }
+    }
+
+    /// Réglages de l'onglet Historique ; le fil d'écriture ne démarre qu'à la première activation.
+    pub fn configure(&mut self, enabled: bool, retention_days: i32) {
+        self.enabled = enabled;
+        self.shared.retention_days.store(retention_days, Ordering::Relaxed);
+        if enabled && self.sender.is_none() && self.done.is_none() {
+            let (sender, receiver) = sync_channel(256);
+            let (done_sender, done) = sync_channel(1);
+            let (path, flush, shared) = (self.path.clone(), self.flush, self.shared.clone());
+            std::thread::spawn(move || {
+                write_loop(&path, flush, receiver, &shared);
+                let _ = done_sender.send(());
+            });
+            (self.sender, self.done) = (Some(sender), Some(done));
+        }
+    }
+
+    pub fn record(&self, sample: &Sample, adapter_id: &str, adapter_name: &str, interval_ms: i32) {
+        let Some(sender) = self.sender.as_ref().filter(|_| self.enabled && sample.elapsed > 0.0) else { return };
+        if self.shared.failed.load(Ordering::Relaxed) {
+            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        }
+        let row = HistoryRow { sample: *sample, adapter_id: adapter_id.to_string(), adapter_name: adapter_name.to_string(), interval_ms };
+        // File pleine ou fil arrêté : la mesure est perdue, jamais attendue.
+        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = sender.try_send(row) {
+            self.shared.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn stored(&self) -> u64 {
+        self.shared.stored.load(Ordering::Relaxed)
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.shared.dropped.load(Ordering::Relaxed)
+    }
+
+    pub fn error(&self) -> Option<String> {
+        self.shared.error.lock().ok().and_then(|error| error.clone())
+    }
+
+    pub fn status(&self) -> String {
+        match self.error() {
+            Some(error) => format!("Enregistrement arrêté : {error}"),
+            None if !self.enabled => "Historique désactivé".to_string(),
+            None => format!("{} mesures enregistrées • {} perdues", grouped(self.stored()), grouped(self.dropped())),
+        }
+    }
+
+    /// Fermeture : le dernier lot partiel est écrit ; l'attente est bornée à deux secondes.
+    pub fn close(&mut self) {
+        self.sender = None;
+        if let Some(done) = self.done.take() {
+            let _ = done.recv_timeout(Duration::from_secs(2));
+        }
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn write_loop(path: &Path, flush: Duration, receiver: Receiver<HistoryRow>, shared: &Shared) {
+    let mut batch: Vec<HistoryRow> = Vec::with_capacity(128);
+    let result = (|| -> Result<(), String> {
+        let session = format!("{:032x}", windows::core::GUID::new().map_err(|error| error.message())?.to_u128());
+        let mut writer = Writer::open(path, &session)?;
+        let (mut last_flush, mut last_prune_day, mut previous_retention) = (Instant::now(), i64::MIN, 0);
+        loop {
+            // Sans lot en attente, le fil dort jusqu'à la prochaine mesure.
+            let received = if batch.is_empty() {
+                receiver.recv().map_err(|_| RecvTimeoutError::Disconnected)
+            } else {
+                receiver.recv_timeout(flush.saturating_sub(last_flush.elapsed()).max(Duration::from_millis(1)))
+            };
+            let closing = matches!(received, Err(RecvTimeoutError::Disconnected));
+            if let Ok(row) = received {
+                if batch.is_empty() {
+                    last_flush = Instant::now();
+                }
+                batch.push(row);
+            }
+            if !batch.is_empty() && (closing || batch.len() >= 128 || last_flush.elapsed() >= flush) {
+                // Purge une fois par jour, et dès que la durée de conservation change.
+                let (days, today) = (shared.retention_days.load(Ordering::Relaxed), unix_ms().div_euclid(86_400_000));
+                if last_prune_day != today || days != previous_retention {
+                    writer.prune(unix_ms() - days as i64 * 86_400_000)?;
+                    (last_prune_day, previous_retention) = (today, days);
+                }
+                writer.insert(&batch)?;
+                shared.stored.fetch_add(batch.len() as u64, Ordering::Relaxed);
+                batch.clear();
+                last_flush = Instant::now();
+            }
+            if closing {
+                return Ok(());
+            }
+        }
+    })();
+    if let Err(error) = result {
+        // Enregistrement arrêté jusqu'au prochain lancement : tout ce qui restait est compté perdu.
+        if let Ok(mut slot) = shared.error.lock() {
+            *slot = Some(error);
+        }
+        shared.failed.store(true, Ordering::Relaxed);
+        shared.dropped.fetch_add(batch.len() as u64 + receiver.try_iter().count() as u64, Ordering::Relaxed);
     }
 }
 
@@ -399,6 +710,143 @@ mod tests {
         assert_eq!(recent(&path, "{a}", 0.0, 100).len(), 4);
         writer.execute("COMMIT;").unwrap();
         assert_eq!(recent(&path, "{a}", 0.0, 100).len(), 5);
+    }
+
+    fn row(time: f64, adapter: &str, received: f64, sent: f64) -> HistoryRow {
+        let sample = Sample { time, down: received, up: sent, elapsed: 1.0, received, sent };
+        HistoryRow { sample, adapter_id: adapter.into(), adapter_name: format!("Carte {adapter}"), interval_ms: 1000 }
+    }
+
+    fn count(path: &Path, sql: &CStr) -> i64 {
+        Database::open_read_only(path).unwrap().count(sql).unwrap()
+    }
+
+    #[test]
+    fn ecriture_relue_par_la_lecture_seule() {
+        let folder = Folder::new("ecriture");
+        let path = folder.0.join("sous-dossier").join("traffic.sqlite");
+        let mut writer = Writer::open(&path, "session-1").unwrap();
+        writer.insert(&[row(1000.0, "{a}", 1_000.4, 100.6), row(1001.0, "{a}", 2_000.0, 200.0), row(1001.5, "{b}", 50.0, 5.0)]).unwrap();
+        // Une seconde ouverture ne recrée rien et garde les mesures.
+        drop(writer);
+        let mut writer = Writer::open(&path, "session-2").unwrap();
+        writer.insert(&[row(1002.0, "{a}", 3_000.0, 300.0)]).unwrap();
+        drop(writer);
+        assert_eq!(count(&path, c"PRAGMA user_version"), 2);
+        assert_eq!(count(&path, c"PRAGMA auto_vacuum"), 2, "vidage incrémental");
+        assert_eq!((count(&path, c"SELECT COUNT(*) FROM samples"), count(&path, c"SELECT COUNT(*) FROM sources")), (4, 3));
+        let samples = recent(&path, "{a}", 0.0, 100);
+        assert_eq!(samples.iter().map(|s| s.time).collect::<Vec<_>>(), [1000.0, 1001.0, 1002.0]);
+        // Les octets sont enregistrés en entiers arrondis.
+        assert_eq!((samples[0].received, samples[0].sent, samples[0].elapsed), (1_000.0, 101.0, 1.0));
+        let total = Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)]).unwrap()[0];
+        assert_eq!((total.received, total.samples), (6_050.0, 4));
+    }
+
+    #[test]
+    fn purge_et_sources_orphelines() {
+        let folder = Folder::new("purge");
+        let path = folder.0.join("traffic.sqlite");
+        let mut writer = Writer::open(&path, "s").unwrap();
+        writer.insert(&[row(100.0, "{ancienne}", 1.0, 1.0), row(200.0, "{a}", 1.0, 1.0), row(300.0, "{a}", 1.0, 1.0)]).unwrap();
+        writer.prune(200_000).unwrap();
+        // La mesure datée exactement de la limite est gardée ; la carte sans mesure disparaît.
+        writer.insert(&[row(400.0, "{ancienne}", 1.0, 1.0)]).unwrap();
+        drop(writer);
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM samples WHERE timestamp_utc_ms < 200000"), 0);
+        assert_eq!((count(&path, c"SELECT COUNT(*) FROM samples"), count(&path, c"SELECT COUNT(*) FROM sources")), (3, 2));
+        assert_eq!(recent(&path, "{ancienne}", 0.0, 10).len(), 1, "une source purgée puis revue est recréée");
+    }
+
+    #[test]
+    fn conversion_du_format_1() {
+        let folder = Folder::new("conversion");
+        let path = folder.0.join("traffic.sqlite");
+        create(&path, 1, &ROWS);
+        let before = (recent(&path, "{a}", 0.0, 100), recent(&path, "{b}", 0.0, 100), Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)]).unwrap());
+        drop(Writer::open(&path, "s").unwrap());
+        assert_eq!(count(&path, c"PRAGMA user_version"), 2);
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='measurements'"), 0);
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name='measurements'"), 1);
+        assert_eq!((count(&path, c"SELECT COUNT(*) FROM samples"), count(&path, c"SELECT COUNT(*) FROM sources")), (6, 2));
+        let after = (recent(&path, "{a}", 0.0, 100), recent(&path, "{b}", 0.0, 100), Database::open_read_only(&path).unwrap().usage(&[(0, i64::MAX)]).unwrap());
+        assert_eq!(before, after, "aucune mesure perdue ni modifiée");
+        // Une base déjà convertie n'est pas reconvertie.
+        let mut writer = Writer::open(&path, "s2").unwrap();
+        writer.insert(&[row(2000.0, "{a}", 1.0, 1.0)]).unwrap();
+        drop(writer);
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM samples"), 7);
+    }
+
+    #[test]
+    fn enregistreur_par_lots() {
+        let folder = Folder::new("enregistreur");
+        let path = folder.0.join("traffic.sqlite");
+        let mut recorder = Recorder::new(path.clone(), Duration::from_millis(60));
+        let sample = |time: f64, elapsed: f64| Sample { time, down: 10.0, up: 1.0, elapsed, received: 10.0, sent: 1.0 };
+        let now = unix_ms() as f64 / 1000.0;
+        // Désactivé : rien n'est enregistré, aucun fichier n'est créé.
+        recorder.configure(false, 7);
+        recorder.record(&sample(now, 1.0), "{a}", "Carte", 1000);
+        assert_eq!(recorder.status(), "Historique désactivé");
+        assert!(!path.exists());
+        recorder.configure(true, 7);
+        recorder.record(&sample(now, 0.0), "{a}", "Carte", 1000);
+        for i in 0..3 {
+            recorder.record(&sample(now + i as f64, 1.0), "{a}", "Carte", 1000);
+        }
+        // Une mesure plus ancienne que la durée de conservation est écrite puis purgée au lot suivant du lendemain ; ici elle reste.
+        for _ in 0..100 {
+            if recorder.stored() == 3 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!((recorder.stored(), recorder.dropped()), (3, 0), "le lot est écrit après le délai, sans la mesure sans durée");
+        assert_eq!(recorder.status(), "3 mesures enregistrées • 0 perdues");
+        // À la fermeture, le lot partiel est écrit sans attendre le délai.
+        recorder.record(&sample(now + 10.0, 1.0), "{a}", "Carte", 1000);
+        recorder.close();
+        assert_eq!(recorder.stored(), 4);
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM samples"), 4);
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM sources WHERE length(session_id) = 32"), 1);
+        assert_eq!(grouped(1_234_567), "1\u{202F}234\u{202F}567");
+    }
+
+    #[test]
+    fn purge_selon_la_conservation() {
+        let folder = Folder::new("conservation");
+        let path = folder.0.join("traffic.sqlite");
+        let now = unix_ms() as f64 / 1000.0;
+        let mut writer = Writer::open(&path, "ancienne").unwrap();
+        writer.insert(&[row(now - 3.0 * 86_400.0, "{a}", 1.0, 1.0), row(now - 0.5 * 86_400.0, "{a}", 1.0, 1.0)]).unwrap();
+        drop(writer);
+        let mut recorder = Recorder::new(path.clone(), Duration::from_millis(20));
+        recorder.configure(true, 2);
+        recorder.record(&Sample { time: now, elapsed: 1.0, ..Sample::default() }, "{a}", "Carte", 1000);
+        recorder.close();
+        assert_eq!(count(&path, c"SELECT COUNT(*) FROM samples"), 2, "la mesure de plus de deux jours est purgée");
+    }
+
+    #[test]
+    fn base_inaccessible_arrete_l_enregistrement() {
+        let folder = Folder::new("inaccessible");
+        // Le chemin de la base est un dossier : l'ouverture échoue.
+        let mut recorder = Recorder::new(folder.0.clone(), Duration::from_millis(20));
+        recorder.configure(true, 7);
+        let sample = Sample { time: 1.0, elapsed: 1.0, ..Sample::default() };
+        for _ in 0..200 {
+            recorder.record(&sample, "{a}", "Carte", 1000);
+            if recorder.error().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(recorder.status().starts_with("Enregistrement arrêté : "), "{}", recorder.status());
+        let dropped = recorder.dropped();
+        recorder.record(&sample, "{a}", "Carte", 1000);
+        assert_eq!((recorder.stored(), recorder.dropped()), (0, dropped + 1), "chaque mesure suivante est comptée perdue");
+        recorder.close();
     }
 
     #[test]

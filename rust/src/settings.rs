@@ -4,7 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 
 /// Profil livré, partagé avec la version C#.
-const DEFAULT_PROFILE: &str = include_str!("../../Bandwidth/Assets/default-settings.json");
+const DEFAULT_PROFILE: &str = include_str!("../assets/default-settings.json");
 
 /// Couleur opaque ; l'opacité se choisit au moment de dessiner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,8 +263,7 @@ impl FrameAppearance {
     }
 }
 
-/// Conservé tel quel dans le fichier : la version Rust lit l'historique de la version C# sans
-/// l'écrire, ces deux réglages n'ont donc pas encore d'effet.
+/// Enregistrement de chaque mesure dans l'historique SQLite, et durée de conservation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct HistorySettings {
@@ -335,14 +334,6 @@ impl Default for Settings {
     }
 }
 
-/// D'où viennent les réglages chargés au lancement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
-    Own,
-    ImportedFromCSharp,
-    Defaults,
-}
-
 impl Settings {
     pub fn normalize(&mut self) {
         // Ancienne valeur par défaut de 60 s : devient 5 minutes, sans toucher à un autre choix.
@@ -384,23 +375,6 @@ impl Settings {
         std::fs::read_to_string(path).ok().and_then(|json| Settings::parse(&json)).unwrap_or_else(Settings::create_defaults)
     }
 
-    /// Premier lancement : reprend les réglages de la version C#, lus sans jamais les modifier.
-    /// La position n'est pas reprise, pour ne pas ouvrir le widget exactement sur l'autre.
-    pub fn load_or_import(own: &Path, csharp: &Path) -> (Settings, Origin) {
-        if let Ok(json) = std::fs::read_to_string(own) {
-            return match Settings::parse(&json) {
-                Some(settings) => (settings, Origin::Own),
-                None => (Settings::create_defaults(), Origin::Defaults),
-            };
-        }
-        if let Some(mut settings) = std::fs::read_to_string(csharp).ok().and_then(|json| Settings::parse(&json)) {
-            settings.x = None;
-            settings.y = None;
-            return (settings, Origin::ImportedFromCSharp);
-        }
-        (Settings::create_defaults(), Origin::Defaults)
-    }
-
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
         self.normalize();
         if let Some(folder) = path.parent() {
@@ -418,23 +392,17 @@ fn local_app_data() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
 
-/// Dossier propre à la version Rust : celui de la version C# n'est jamais écrit.
+/// Dossier des données de MiniDébit : réglages et historique, les mêmes que ceux de la version C#.
 pub fn data_folder() -> PathBuf {
-    local_app_data().join("MiniDebitRust")
+    local_app_data().join("MiniDebit")
 }
 
-pub fn settings_path() -> PathBuf {
-    data_folder().join("settings.json")
+pub fn settings_path(folder: &Path) -> PathBuf {
+    folder.join("settings.json")
 }
 
-/// Réglages de la version C#, uniquement lus pour la reprise au premier lancement.
-pub fn csharp_settings_path() -> PathBuf {
-    local_app_data().join("MiniDebit").join("settings.json")
-}
-
-/// Historique enregistré par la version C#, uniquement lu (reprise du graphique).
-pub fn csharp_history_path() -> PathBuf {
-    local_app_data().join("MiniDebit").join("traffic.sqlite")
+pub fn history_path(folder: &Path) -> PathBuf {
+    folder.join("traffic.sqlite")
 }
 
 #[cfg(test)]
@@ -532,34 +500,6 @@ mod tests {
         assert!(text.contains("\"AlwaysOnTop\": true") && text.contains("\"ShowPublicIpv4\""));
         assert!(!path.with_extension("json.tmp").exists());
         assert_eq!(Settings::load(&path), settings);
-        let _ = std::fs::remove_dir_all(folder);
-    }
-
-    #[test]
-    fn reprise_des_reglages_csharp() {
-        let folder = scratch("import");
-        let own = folder.join("rust").join("settings.json");
-        let csharp = folder.join("csharp").join("settings.json");
-        std::fs::create_dir_all(csharp.parent().unwrap()).unwrap();
-        let original = r#"{"ConfigurationVersion":1,"Dark":true,"HistorySeconds":600,"X":100,"Y":200}"#;
-        std::fs::write(&csharp, original).unwrap();
-
-        let (mut imported, origin) = Settings::load_or_import(&own, &csharp);
-        assert_eq!(origin, Origin::ImportedFromCSharp);
-        assert!(imported.dark);
-        assert_eq!(imported.history_seconds, 600);
-        assert_eq!((imported.x, imported.y), (None, None));
-        imported.save(&own).unwrap();
-        assert_eq!(std::fs::read_to_string(&csharp).unwrap(), original, "le fichier C# ne doit jamais être modifié");
-
-        std::fs::write(&csharp, r#"{"Dark":false}"#).unwrap();
-        let (again, origin) = Settings::load_or_import(&own, &csharp);
-        assert_eq!(origin, Origin::Own);
-        assert!(again.dark, "les réglages propres priment ensuite");
-
-        let (defaults, origin) = Settings::load_or_import(&folder.join("absent.json"), &folder.join("absent2.json"));
-        assert_eq!(origin, Origin::Defaults);
-        assert_eq!(defaults, Settings::create_defaults());
         let _ = std::fs::remove_dir_all(folder);
     }
 

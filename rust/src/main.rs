@@ -33,12 +33,15 @@ fn argument(arguments: &[String], name: &str) -> Option<PathBuf> {
     Some(std::path::absolute(&value).unwrap_or(value))
 }
 
-/// Instance unique : `None` si un autre MiniDébit (Rust) tourne déjà ; il est alors prié de se réafficher.
-/// Les noms diffèrent de ceux de la version C# : les deux versions peuvent tourner côte à côte.
-fn single_instance() -> Option<(HANDLE, HANDLE)> {
+/// Instance unique : `None` si un autre MiniDébit tourne déjà ; il est alors prié de se réafficher.
+/// Les noms sont ceux de la version C#, que cette version remplace : les deux ne tournent pas
+/// ensemble sur les mêmes données. `trial` (dossier de données d'essai) : noms à part.
+fn single_instance(trial: bool) -> Option<(HANDLE, HANDLE)> {
     unsafe {
-        let mutex = CreateMutexW(None, false, w!("Local\\MiniDebitRust.Widget")).ok()?;
-        let activation = CreateEventW(None, false, false, w!("Local\\MiniDebitRust.Widget.Activate")).ok()?;
+        let (mutex, activation) =
+            if trial { (w!("Local\\MiniDebit.Essai.Widget"), w!("Local\\MiniDebit.Essai.Widget.Activate")) } else { (w!("Local\\MiniDebit.Widget"), w!("Local\\MiniDebit.Widget.Activate")) };
+        let mutex = CreateMutexW(None, false, mutex).ok()?;
+        let activation = CreateEventW(None, false, false, activation).ok()?;
         let wait = WaitForSingleObject(mutex, 0);
         if wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED {
             return Some((mutex, activation));
@@ -92,7 +95,11 @@ fn run() -> i32 {
         return usage_window::run_capture(&settings, source, retention, view, path);
     }
 
-    let instance = if diagnostic { None } else { Some(single_instance()) };
+    // Dossier de données d'essai : réglages et historique à part, instance unique à part, et
+    // aucune inscription au démarrage de Windows. Sans cette option, ce sont les données réelles.
+    let trial_folder = argument(&arguments, "--data-dir");
+    let folder = trial_folder.clone().unwrap_or_else(settings::data_folder);
+    let instance = if diagnostic { None } else { Some(single_instance(trial_folder.is_some())) };
     let handles = match instance {
         Some(None) => return 0,
         Some(Some(handles)) => Some(handles),
@@ -102,27 +109,27 @@ fn run() -> i32 {
     let (mut settings, settings_path) = if diagnostic {
         (argument(&arguments, "--diagnostic-settings").map_or_else(Settings::create_defaults, |path| Settings::load(&path)), None)
     } else {
-        let path = settings::settings_path();
-        (Settings::load_or_import(&path, &settings::csharp_settings_path()).0, Some(path))
+        let path = settings::settings_path(&folder);
+        (Settings::load(&path), Some(path))
     };
     if diagnostic {
         settings.always_on_top = false;
         if has("--compact") {
             settings.rates.compact = true;
         }
+        // Un diagnostic n'enregistre que dans la base donnée pour l'essai.
+        settings.storage.enabled = argument(&arguments, "--history-db").is_some();
     }
 
-    let history_retention = if diagnostic { retention(&settings) } else { retention(&Settings::load(&settings::csharp_settings_path())) };
     let code = {
         let Some(_graphics) = gdip::Session::start() else { return 1 };
         widget::run(widget::Options {
             settings,
             settings_path,
             diagnostic,
-            // La version C# enregistre seule : ses réglages disent ce que la base contient.
-            history_retention,
-            // Un diagnostic ne lit jamais l'historique de l'utilisateur : seulement une base donnée pour l'essai.
-            history_path: if diagnostic { argument(&arguments, "--history-db") } else { Some(settings::csharp_history_path()) },
+            // Un diagnostic ne lit ni n'écrit jamais l'historique de l'utilisateur : seulement une base donnée pour l'essai.
+            history_path: if diagnostic { argument(&arguments, "--history-db") } else { Some(settings::history_path(&folder)) },
+            startup: (!diagnostic && trial_folder.is_none()).then(startup::Registration::for_this_program),
             capture,
             capture_hover,
             report,
