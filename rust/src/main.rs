@@ -23,8 +23,8 @@ use settings::Settings;
 use std::path::PathBuf;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, ReleaseMutex, SetEvent, WaitForSingleObject};
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
-use windows::core::w;
+use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, MB_ICONWARNING, MB_OK, MessageBoxW};
+use windows::core::{PCWSTR, w};
 
 /// Chemin complet qui suit une option de la ligne de commande.
 fn argument(arguments: &[String], name: &str) -> Option<PathBuf> {
@@ -110,7 +110,12 @@ fn run() -> i32 {
         (argument(&arguments, "--diagnostic-settings").map_or_else(Settings::create_defaults, |path| Settings::load(&path)), None)
     } else {
         let path = settings::settings_path(&folder);
-        (Settings::load(&path), Some(path))
+        let (settings, warning) = Settings::load_or_recover(&path);
+        if let Some(warning) = warning {
+            let (text, title) = (gdip::wide(&warning), gdip::wide("MiniDébit"));
+            unsafe { MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_OK | MB_ICONWARNING) };
+        }
+        (settings, Some(path))
     };
     if diagnostic {
         settings.always_on_top = false;

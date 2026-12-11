@@ -108,6 +108,8 @@ struct App {
     /// Un diagnostic n'interroge ipify que pour le rapport `--smoke-report`.
     lookup_allowed: bool,
     displayed_adapter: String,
+    /// Dernière carte réellement mesurée : celle des mesures du graphique.
+    measured_adapter: String,
     history: VecDeque<Sample>,
     history_path: Option<PathBuf>,
     /// Enregistre chaque mesure dans la base ; absent sans base.
@@ -210,6 +212,15 @@ impl App {
         if self.displayed_adapter != self.monitor.active_adapter_key {
             self.smoother.reset();
             self.displayed_adapter = self.monitor.active_adapter_key.clone();
+            // Une carte qui arrive après le lancement (Wi-Fi pas encore connecté à l'ouverture de
+            // session) ou qui revient : le graphique reprend son historique. Pas celui d'une autre
+            // carte que celle dont les mesures sont déjà affichées.
+            if !self.displayed_adapter.is_empty() {
+                if self.measured_adapter.is_empty() || self.measured_adapter == self.displayed_adapter {
+                    self.restore_history();
+                }
+                self.measured_adapter = self.displayed_adapter.clone();
+            }
         }
         self.smoother.update(&self.current, self.settings.rates.smoothing_level, !self.displayed_adapter.is_empty());
         self.update_public_ipv4();
@@ -1335,7 +1346,14 @@ extern "system" fn window_procedure(hwnd: HWND, message: u32, wparam: WPARAM, lp
         }
         WM_ENDSESSION => {
             if wparam.0 != 0 {
-                with_app(App::save_settings);
+                // Windows s'arrête ou la session se ferme : le dernier lot de mesures est écrit
+                // (attente bornée), puis les réglages ; WM_CLOSE n'arrivera pas.
+                with_app(|app| {
+                    if let Some(recorder) = app.recorder.as_mut() {
+                        recorder.close();
+                    }
+                    app.save_settings()
+                });
             }
             return LRESULT(0);
         }
@@ -1400,7 +1418,7 @@ pub fn run(options: Options) -> i32 {
             LoadImageW(Some(instance), PCWSTR(1 as *const u16), IMAGE_ICON, size, size, LR_DEFAULTCOLOR).map(|handle| HICON(handle.0)).unwrap_or_default()
         };
         let small_icon = load_icon(GetSystemMetrics(SM_CXSMICON));
-        let class_name = w!("MiniDebitRust.Widget");
+        let class_name = w!("MiniDebit.Widget");
         let class = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: CS_DBLCLKS,
@@ -1457,6 +1475,7 @@ pub fn run(options: Options) -> i32 {
             public_ipv4: PublicIpv4::default(),
             lookup_allowed: !diagnostic || report.is_some(),
             displayed_adapter: String::new(),
+            measured_adapter: String::new(),
             history: VecDeque::new(),
             recorder: history_path.clone().map(|path| history::Recorder::new(path, std::time::Duration::from_secs(30))),
             history_path,
@@ -1488,8 +1507,8 @@ pub fn run(options: Options) -> i32 {
         app.create_tooltip(instance);
         app.configure_recorder();
         app.add_tray_icon();
+        // La première mesure demande aussi la reprise du graphique, dès qu'une carte est mesurée.
         app.tick();
-        app.restore_history();
         app.render();
         let (interval, hidden) = (app.settings.interval_ms as u32, app.settings.start_hidden && !diagnostic);
         APP.with(|cell| *cell.borrow_mut() = Some(app));

@@ -647,7 +647,7 @@ pub fn open(settings: &Settings, source: Source, retention: Retention, beside: O
     }
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None).ok()?.0);
-        let class_name = w!("MiniDebitRust.Usage");
+        let class_name = w!("MiniDebit.Usage");
         static REGISTER: std::sync::Once = std::sync::Once::new();
         REGISTER.call_once(|| {
             let icon = |size: i32| {

@@ -1,9 +1,9 @@
-//! Ressources Windows de l'exécutable : icône (partagée avec la version C#), numéro de
+//! Ressources Windows de l'exécutable : icône, numéro de
 //! version visible dans les propriétés du fichier, et manifeste.
 
 const MANIFEST: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1" xmlns:asmv3="urn:schemas-microsoft-com:asm.v3">
-  <assemblyIdentity version="1.0.0.0" name="MiniDebitRust.app" type="win32" />
+  <assemblyIdentity version="1.0.0.0" name="MiniDebit.app" type="win32" />
   <dependency><dependentAssembly>
     <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
   </dependentAssembly></dependency>
@@ -29,8 +29,8 @@ fn main() {
         .set_icon_with_id(ICON, "1")
         .set_manifest(MANIFEST)
         .set("ProductName", "MiniDébit")
-        .set("FileDescription", "MiniDébit — trafic réseau en temps réel (Rust)")
-        .set("InternalName", "MiniDebitRust")
-        .set("OriginalFilename", "MiniDebitRust.exe");
+        .set("FileDescription", "MiniDébit — trafic réseau en temps réel")
+        .set("InternalName", "MiniDebit")
+        .set("OriginalFilename", "MiniDebit.exe");
     resources.compile().expect("ressources Windows de l'exécutable");
 }

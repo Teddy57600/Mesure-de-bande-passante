@@ -3,7 +3,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Profil livré, partagé avec la version C#.
+/// Profil livré, inclus dans l'exécutable.
 const DEFAULT_PROFILE: &str = include_str!("../assets/default-settings.json");
 
 /// Couleur opaque ; l'opacité se choisit au moment de dessiner.
@@ -375,6 +375,34 @@ impl Settings {
         std::fs::read_to_string(path).ok().and_then(|json| Settings::parse(&json)).unwrap_or_else(Settings::create_defaults)
     }
 
+    /// Réglages de l'utilisateur. Un fichier présent mais illisible n'est jamais perdu : il est mis
+    /// de côté sous un autre nom, et la copie de secours du dernier enregistrement le remplace.
+    /// Le texte renvoyé, s'il y en a un, est à montrer à l'utilisateur.
+    pub fn load_or_recover(path: &Path) -> (Settings, Option<String>) {
+        let unreadable = match std::fs::read_to_string(path) {
+            Ok(json) => match Settings::parse(&json) {
+                Some(settings) => return (settings, None),
+                None => true,
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return (Settings::create_defaults(), None),
+            // Lecture refusée (fichier tenu par un autre programme) : il n'est peut-être pas abîmé.
+            Err(_) => false,
+        };
+        let mut kept = None;
+        if unreadable {
+            let seconds = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_secs());
+            let aside = path.with_file_name(format!("settings.illisible-{seconds}.json"));
+            if std::fs::rename(path, &aside).is_ok() {
+                kept = Some(aside);
+            }
+        }
+        let backup = std::fs::read_to_string(backup_path(path)).ok().and_then(|json| Settings::parse(&json));
+        let source = if backup.is_some() { "Les réglages du dernier enregistrement réussi ont été repris." } else { "Les réglages par défaut ont été repris." };
+        let aside = kept.map_or_else(String::new, |aside| format!("\nL’ancien fichier est conservé :\n{}", aside.display()));
+        let warning = format!("Le fichier des paramètres n’a pas pu être lu :\n{}\n\n{source}{aside}", path.display());
+        (backup.unwrap_or_else(Settings::create_defaults), Some(warning))
+    }
+
     pub fn save(&mut self, path: &Path) -> std::io::Result<()> {
         self.normalize();
         if let Some(folder) = path.parent() {
@@ -384,8 +412,19 @@ impl Settings {
         let mut temporary = path.as_os_str().to_owned();
         temporary.push(".tmp");
         std::fs::write(&temporary, json)?;
+        // Copie de secours : le fichier en place, seulement s'il est lisible.
+        if std::fs::read_to_string(path).ok().is_some_and(|current| Settings::parse(&current).is_some()) {
+            let _ = std::fs::copy(path, backup_path(path));
+        }
         std::fs::rename(&temporary, path)
     }
+}
+
+/// Copie de secours des réglages, à côté du fichier : `settings.json.bak`.
+fn backup_path(path: &Path) -> PathBuf {
+    let mut backup = path.as_os_str().to_owned();
+    backup.push(".bak");
+    PathBuf::from(backup)
 }
 
 fn local_app_data() -> PathBuf {
@@ -500,6 +539,44 @@ mod tests {
         assert!(text.contains("\"AlwaysOnTop\": true") && text.contains("\"ShowPublicIpv4\""));
         assert!(!path.with_extension("json.tmp").exists());
         assert_eq!(Settings::load(&path), settings);
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn fichier_illisible_mis_de_cote_et_copie_de_secours() {
+        let folder = scratch("recover");
+        let path = folder.join("settings.json");
+        // Fichier absent : profil livré, sans avertissement, rien n'est créé.
+        assert_eq!(Settings::load_or_recover(&path), (Settings::create_defaults(), None));
+        assert!(std::fs::read_dir(&folder).unwrap().next().is_none());
+        // Deux enregistrements : le premier devient la copie de secours du second.
+        let mut first = Settings::create_defaults();
+        first.dark = true;
+        first.save(&path).unwrap();
+        assert!(!backup_path(&path).exists());
+        let mut second = first.clone();
+        second.opacity_percent = 60;
+        second.save(&path).unwrap();
+        assert_eq!(Settings::load(&backup_path(&path)), first);
+        assert_eq!(Settings::load_or_recover(&path), (second.clone(), None));
+        // Fichier abîmé : mis de côté, la copie de secours est reprise, l'utilisateur est prévenu.
+        std::fs::write(&path, "{ abîmé").unwrap();
+        let (recovered, warning) = Settings::load_or_recover(&path);
+        assert_eq!(recovered, first);
+        assert!(warning.is_some_and(|text| text.contains("dernier enregistrement") && text.contains("settings.illisible-")));
+        assert!(!path.exists());
+        let aside = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).find(|name| name.starts_with("settings.illisible-"));
+        assert_eq!(std::fs::read_to_string(folder.join(aside.unwrap())).unwrap(), "{ abîmé");
+        // Un fichier abîmé ne remplace jamais la copie de secours.
+        std::fs::write(&path, "{ abîmé").unwrap();
+        second.save(&path).unwrap();
+        assert_eq!(Settings::load(&backup_path(&path)), first);
+        // Sans copie de secours : profil livré, avec avertissement.
+        std::fs::remove_file(backup_path(&path)).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let (defaults, warning) = Settings::load_or_recover(&path);
+        assert_eq!(defaults, Settings::create_defaults());
+        assert!(warning.is_some_and(|text| text.contains("par défaut")));
         let _ = std::fs::remove_dir_all(folder);
     }
 

@@ -947,7 +947,7 @@ pub fn open(
     }
     unsafe {
         let instance = HINSTANCE(GetModuleHandleW(None).ok()?.0);
-        let class_name = w!("MiniDebitRust.Settings");
+        let class_name = w!("MiniDebit.Settings");
         static REGISTER: std::sync::Once = std::sync::Once::new();
         REGISTER.call_once(|| {
             let brush = CreateSolidBrush(colorref(BACKGROUND));
